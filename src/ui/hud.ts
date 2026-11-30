@@ -1,7 +1,15 @@
 import { EmberEvents } from '../core/events';
 import { SPOT_BOSS_KILLS, escapeHtml, formatNum } from '../core/utils';
 import { CLASSES_CONFIG, FLOW_COMBO_MULTS, getEffectiveSkill } from '../data/classes';
-import { BLACK_SPIRIT_QUOTES, MAIN_QUESTLINE } from '../data/world';
+import {
+  MAIN_QUESTLINE,
+  SIDE_QUESTS,
+  formatRewardTokens,
+  getEffectiveTrackedSideQuest,
+  getSideQuestProgress,
+  isSideQuestReady,
+} from '../data/quests';
+import { BLACK_SPIRIT_QUOTES } from '../data/world';
 import { ROAM } from '../engine/roam';
 import { pxSkillIcon, pxSpirit } from '../engine/pixelArt';
 import {
@@ -20,6 +28,7 @@ import {
   getBlackSpiritStageName,
   getExpForNextLevel,
   getSkillExpForNextLevel,
+  isSpotUnlocked,
   runtime,
   spotBossReady,
   territoryBossUnlocked,
@@ -29,6 +38,14 @@ import type { LogCategory, OfflineReport, ToastKind } from '../types/game';
 let lastRenderedSpiritStage = -1;
 let lastChainSignature = '';
 let hudListenersInitialized = false;
+let lastBuffsHtml = '';
+let lastSbBadgeHtml = '';
+let chainSlotEls: Array<{
+  slotEl: Element;
+  flowEl: Element | null;
+  sweepEl: HTMLElement;
+  secEl: Element;
+}> = [];
 
 export function showToast(message: string, type: ToastKind = 'info'): void {
   const container = document.getElementById('toast-container');
@@ -81,7 +98,7 @@ export function renderAdventureLog(): void {
 
   if (list) {
     if (!filtered.length) {
-      list.innerHTML = `<div class="hx-dim" style="padding:4px">No ${runtime.logFilter === 'all' ? '' : runtime.logFilter + ' '}entries yet.</div>`;
+      list.innerHTML = `<div class="obs-muted" style="padding:6px">No ${runtime.logFilter === 'all' ? '' : runtime.logFilter + ' '}entries yet.</div>`;
     } else {
       list.innerHTML = filtered
         .slice(0, 28)
@@ -97,48 +114,136 @@ export function renderAdventureLog(): void {
   }
 }
 
+const ACT_ROMAN = ['', 'I', 'II', 'III', 'IV', 'V'];
+
 export function renderQuestTracker(): void {
   const bar = document.getElementById('quest-tracker-bar');
+  const tagEl = document.getElementById('quest-chapter-tag');
+  const readyPill = document.getElementById('quest-rail-ready-pill');
+  const railBody = document.getElementById('quest-rail-body');
+  const toggleBtn = document.getElementById('btn-toggle-quest-rail');
   const titleEl = document.getElementById('quest-title-text');
   const progEl = document.getElementById('quest-progress-text');
+  const progFill = document.getElementById('quest-progress-fill') as HTMLElement | null;
   const descEl = document.getElementById('quest-desc-text');
   const rewEl = document.getElementById('quest-reward-text');
+  const travelBtn = document.getElementById('btn-travel-quest') as HTMLButtonElement | null;
   const claimBtn = document.getElementById('btn-claim-quest') as HTMLButtonElement | null;
   if (!bar || !titleEl || !progEl || !descEl || !rewEl || !claimBtn) return;
 
+  if (railBody) railBody.hidden = runtime.questRailCollapsed;
+  if (toggleBtn) toggleBtn.textContent = runtime.questRailCollapsed ? 'Show' : 'Hide';
+  bar.classList.toggle('is-collapsed', runtime.questRailCollapsed);
+
+  const curSpot = curSpotCfg();
   const q = MAIN_QUESTLINE[gameState.questIndex];
+  let mainReady = false;
+
   if (!q) {
     bar.classList.remove('is-ready');
-    titleEl.textContent = 'All Main Quests Completed!';
+    if (tagEl) tagEl.textContent = `Done · ${MAIN_QUESTLINE.length}/${MAIN_QUESTLINE.length}`;
+    titleEl.textContent = 'All 5 Acts Completed';
     progEl.textContent = 'MAX';
-    descEl.textContent = 'Conquer Dark Rifts and enhance your gear toward PEN (+20).';
-    rewEl.textContent = 'Adventurer Legend';
+    if (progFill) progFill.style.width = '100%';
+    descEl.textContent = 'Conquer Dark Rifts, Side Bounties, and enhance gear toward PEN (+20).';
+    rewEl.textContent = 'Sovereign of Emberdune';
     claimBtn.disabled = true;
     claimBtn.textContent = 'Done';
-    return;
+    if (travelBtn) {
+      travelBtn.classList.add('hidden');
+      delete travelBtn.dataset.questSpot;
+    }
+  } else {
+    const cur = Math.min(q.target, Math.floor(q.progress()));
+    mainReady = cur >= q.target;
+    bar.classList.toggle('is-ready', mainReady);
+    if (tagEl) tagEl.textContent = `Act ${ACT_ROMAN[q.act] || q.act} · ${gameState.questIndex + 1}/${MAIN_QUESTLINE.length}`;
+    titleEl.textContent = q.title;
+    progEl.textContent = `${formatNum(cur)} / ${formatNum(q.target)}`;
+    if (progFill) progFill.style.width = `${Math.min(100, (cur / q.target) * 100).toFixed(1)}%`;
+    descEl.textContent = q.desc;
+
+    const rwParts = formatRewardTokens(q.reward, true).slice(0, 3);
+    if (q.unlockTerritoryIdx !== undefined) rwParts.unshift('Unlocks Territory');
+    else if (q.unlockSpotId) rwParts.unshift('Unlocks Spot');
+    rewEl.textContent = rwParts.join(' · ');
+
+    claimBtn.disabled = !mainReady;
+    claimBtn.textContent = mainReady ? 'Claim' : 'Active';
+    claimBtn.classList.toggle('is-gold', mainReady);
+
+    if (travelBtn) {
+      const canTravel = !mainReady && !!q.spotId && q.spotId !== curSpot.id && isSpotUnlocked(q.spotId);
+      travelBtn.classList.toggle('hidden', !canTravel);
+      if (canTravel && q.spotId) travelBtn.dataset.questSpot = q.spotId;
+      else delete travelBtn.dataset.questSpot;
+    }
   }
 
-  const cur = Math.min(q.target, Math.floor(q.progress()));
-  const ready = cur >= q.target;
-  bar.classList.toggle('is-ready', ready);
-  titleEl.textContent = q.title;
-  progEl.textContent = `${formatNum(cur)} / ${formatNum(q.target)}`;
-  descEl.textContent = q.desc;
+  // Pinned Side Quest strip
+  const sideWrap = document.getElementById('side-quest-mini');
+  const sideTitleEl = document.getElementById('side-quest-title');
+  const sideProgEl = document.getElementById('side-quest-prog');
+  const sideRewEl = document.getElementById('side-quest-rew');
+  const sideTravelBtn = document.getElementById('btn-travel-side-quest') as HTMLButtonElement | null;
+  const sideClaimBtn = document.getElementById('btn-claim-side-quest') as HTMLButtonElement | null;
 
-  const rwParts: string[] = [`${formatNum(q.reward.silver)} Silver`, `+${q.reward.sp} SP`];
-  if (q.reward.bsW) rwParts.push(`+${q.reward.bsW} W.Stone`);
-  if (q.reward.bsA) rwParts.push(`+${q.reward.bsA} A.Stone`);
-  if (q.reward.mem) rwParts.push(`+${q.reward.mem} Mem`);
-  rewEl.textContent = `Reward: ${rwParts.join(', ')}`;
+  const sq = getEffectiveTrackedSideQuest();
+  if (sideWrap && sideTitleEl && sideProgEl && sideRewEl && sideClaimBtn) {
+    if (!sq) {
+      sideWrap.classList.remove('is-ready');
+      sideTitleEl.textContent = 'All Unlocked Trials Cleared';
+      sideProgEl.textContent = '—';
+      sideRewEl.textContent = 'Advance story to unlock new zone errands';
+      sideClaimBtn.disabled = true;
+      sideClaimBtn.textContent = 'Done';
+      sideClaimBtn.classList.remove('is-gold');
+      delete sideClaimBtn.dataset.sideQuestId;
+      sideTravelBtn?.classList.add('hidden');
+    } else {
+      const sqCur = getSideQuestProgress(sq);
+      const sqReady = isSideQuestReady(sq);
+      sideWrap.classList.toggle('is-ready', sqReady);
+      sideTitleEl.textContent = sq.title;
+      sideProgEl.textContent = `${formatNum(sqCur)} / ${formatNum(sq.target)}`;
+      const rwPreview = formatRewardTokens(sq.reward, true).slice(0, 3).join(' · ');
+      sideRewEl.textContent = rwPreview;
 
-  claimBtn.disabled = !ready;
-  claimBtn.textContent = ready ? 'Claim!' : 'In Progress';
+      sideClaimBtn.disabled = !sqReady;
+      sideClaimBtn.textContent = sqReady ? 'Claim' : sq.kind === 'repeatable' ? 'Bounty' : 'Trial';
+      sideClaimBtn.classList.toggle('is-gold', sqReady);
+      sideClaimBtn.dataset.sideQuestId = sq.id;
+
+      if (sideTravelBtn) {
+        const canGoSide = !sqReady && !!sq.spotId && sq.spotId !== curSpot.id && isSpotUnlocked(sq.spotId);
+        sideTravelBtn.classList.toggle('hidden', !canGoSide);
+        if (canGoSide && sq.spotId) sideTravelBtn.dataset.questSpot = sq.spotId;
+        else delete sideTravelBtn.dataset.questSpot;
+      }
+    }
+  }
+
+  const readySideCount = SIDE_QUESTS.filter((s) => isSideQuestReady(s)).length;
+  const totalReady = (mainReady ? 1 : 0) + readySideCount;
+  if (readyPill) {
+    readyPill.textContent = `${totalReady} Ready`;
+    readyPill.classList.toggle('hidden', totalReady <= 0);
+  }
+  const qBadge = document.getElementById('badge-quest-nav');
+  if (qBadge) {
+    qBadge.textContent = `${totalReady}`;
+    qBadge.classList.toggle('hidden', totalReady <= 0);
+  }
 }
 
 export function getBlackSpiritAdvice(): string {
   const pStats = calculatePlayerStats();
   const terr = curTerr();
   const sp = getAvailableSp();
+  const mq = MAIN_QUESTLINE[gameState.questIndex];
+  if (mq && mq.progress() >= mq.target) {
+    return `Hehe... "${mq.title}" is complete! Claim your Main Quest reward to push forward!`;
+  }
   if (gameState.level >= 56 && gameState.specMode === 'none') {
     return 'Lv. 56 awakened! Open Character (C) or Skills (K) to pick Awakening or Succession.';
   }
@@ -147,6 +252,9 @@ export function getBlackSpiritAdvice(): string {
   }
   if (territoryBossUnlocked(terr.id)) {
     return `All 3 spots cleared! Challenge ${terr.boss.name} in ${terr.name}!`;
+  }
+  if (mq) {
+    return `Active Story: ${mq.desc}. Check the Quest Journal (J) for permanent stat trials too!`;
   }
   if (pStats.gs < terr.recGS - 12) {
     return `Your GS (${pStats.gs}) is below ${terr.name}'s Rec GS (${terr.recGS}). Enhance gear at the Anvil (I)!`;
@@ -217,19 +325,19 @@ export function renderOfflineModal(report: OfflineReport): void {
   const durStr = hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m ${report.seconds % 60}s`;
 
   body.innerHTML = `
-    <div class="hx-well">
+    <div class="obs-well">
       <div>Grinded <strong>${escapeHtml(report.spotName)}</strong> for <strong>${durStr}</strong></div>
-      <div class="hx-dim">Total Monsters Slain: <strong>${formatNum(report.kills)}</strong></div>
+      <div class="obs-muted" style="margin-top:3px">Total Monsters Slain: <strong class="tabular-nums" style="color:var(--obs-ink)">${formatNum(report.kills)}</strong></div>
     </div>
     <div class="hx-stat-grid">
-      <div class="hx-stat-cell"><span>Silver</span><span class="hx-amb">+${formatNum(report.earnedSilver)}</span></div>
-      <div class="hx-stat-cell"><span>Combat EXP</span><span>+${formatNum(report.earnedExp)} (${report.levelsGained > 0 ? `+${report.levelsGained} Lv` : 'Same Lv'})</span></div>
-      <div class="hx-stat-cell"><span>Skill EXP</span><span>+${formatNum(report.earnedSkillExp)} (+${report.earnedSp} SP)</span></div>
-      <div class="hx-stat-cell"><span>Enhance Mats</span><span>+${report.earnedBsW} W / +${report.earnedBsA} A / +${report.earnedMem} M</span></div>
+      <div class="obs-stat-cell"><span>Silver</span><span class="obs-gold tabular-nums">+${formatNum(report.earnedSilver)}</span></div>
+      <div class="obs-stat-cell"><span>Combat EXP</span><span class="tabular-nums">+${formatNum(report.earnedExp)} (${report.levelsGained > 0 ? `+${report.levelsGained} Lv` : 'Same Lv'})</span></div>
+      <div class="obs-stat-cell"><span>Skill EXP</span><span class="tabular-nums">+${formatNum(report.earnedSkillExp)} (+${report.earnedSp} SP)</span></div>
+      <div class="obs-stat-cell"><span>Enhance Mats</span><span class="tabular-nums">+${report.earnedBsW} W / +${report.earnedBsA} A / +${report.earnedMem} M</span></div>
     </div>
     ${
       report.droppedItems.length > 0
-        ? `<div class="hx-well"><strong>Gear Drops:</strong> ${report.droppedItems.map(escapeHtml).join(', ')}${report.extraDroppedCount > 0 ? ` (+${report.extraDroppedCount} more)` : ''}</div>`
+        ? `<div class="obs-well"><strong>Gear Drops:</strong> ${report.droppedItems.map(escapeHtml).join(', ')}${report.extraDroppedCount > 0 ? ` (+${report.extraDroppedCount} more)` : ''}</div>`
         : ''
     }
   `;
@@ -321,18 +429,20 @@ export function updateHudAndArenaOverlay(): void {
   }
   if (killsEl) killsEl.textContent = `${Math.min(SPOT_BOSS_KILLS, sKills)}/${SPOT_BOSS_KILLS}`;
   if (sbBadgeEl) {
-    if (spotReady) {
-      sbBadgeEl.innerHTML = `<span class="hx-ready">BOSS READY</span>`;
-    } else if (gameState.spotBossCleared[spot.id]) {
-      sbBadgeEl.innerHTML = `<span class="hx-cleared">CLEARED</span>`;
-    } else {
-      sbBadgeEl.textContent = '';
+    const nextBadgeHtml = spotReady
+      ? `<span class="obs-ember" style="font-weight:700">· Boss Ready</span>`
+      : gameState.spotBossCleared[spot.id]
+        ? `<span class="obs-emerald" style="font-weight:600">· Cleared</span>`
+        : '';
+    if (nextBadgeHtml !== lastSbBadgeHtml) {
+      lastSbBadgeHtml = nextBadgeHtml;
+      sbBadgeEl.innerHTML = nextBadgeHtml;
     }
   }
   if (tbStatEl) {
     tbStatEl.textContent = terrReady
-      ? `Territory Boss READY: ${terr.boss.name}!`
-      : `Territory Boss: ${clearedSpots}/3 Spots`;
+      ? `Boss Ready: ${terr.boss.name}`
+      : `Terr Boss ${clearedSpots}/3`;
     tbStatEl.classList.toggle('is-on', terrReady);
   }
 
@@ -349,7 +459,6 @@ export function updateHudAndArenaOverlay(): void {
   if (terrBossBtn) {
     const showTerr = terrReady && !hasActiveBoss;
     terrBossBtn.classList.toggle('hidden', !showTerr);
-    terrBossBtn.classList.toggle('is-stacked', showTerr && spotReady);
     terrBossBtn.textContent = `Summon ${terr.boss.name}`;
   }
 
@@ -381,7 +490,11 @@ export function updateHudAndArenaOverlay(): void {
     if (ROAM.autoBossEnabled()) {
       buffs.push(`<span class="hx-buff">Auto-Boss ON</span>`);
     }
-    buffsStrip.innerHTML = buffs.join('');
+    const nextBuffsHtml = buffs.join('');
+    if (nextBuffsHtml !== lastBuffsHtml) {
+      lastBuffsHtml = nextBuffsHtml;
+      buffsStrip.innerHTML = nextBuffsHtml;
+    }
   }
 
   // Bottom dock combo chain bar
@@ -423,14 +536,17 @@ export function updateHudAndArenaOverlay(): void {
           `;
         })
         .join('');
+      chainSlotEls = seq.skills.map((_, idx) => ({
+        slotEl: chainSlots.querySelector(`[data-chain-idx="${idx}"]`)!,
+        flowEl: chainSlots.querySelector(`[data-chain-flow="${idx}"]`),
+        sweepEl: chainSlots.querySelector(`[data-chain-sweep="${idx}"]`) as HTMLElement,
+        secEl: chainSlots.querySelector(`[data-chain-sec="${idx}"]`)!,
+      }));
     }
 
     seq.skills.forEach((sk, idx) => {
-      const slotEl = chainSlots.querySelector(`[data-chain-idx="${idx}"]`);
-      const flowEl = chainSlots.querySelector(`[data-chain-flow="${idx}"]`);
-      const sweepEl = chainSlots.querySelector(`[data-chain-sweep="${idx}"]`) as HTMLElement | null;
-      const secEl = chainSlots.querySelector(`[data-chain-sec="${idx}"]`);
-      if (!slotEl || !sweepEl || !secEl) return;
+      const refs = chainSlotEls[idx];
+      if (!refs || !refs.slotEl || !refs.sweepEl || !refs.secEl) return;
 
       const unlocked =
         (!sk.isAwakening || (gameState.level >= 56 && gameState.specMode === 'awakening')) &&
@@ -439,17 +555,17 @@ export function updateHudAndArenaOverlay(): void {
       const cd = runtime.skillCooldowns[sk.id] || 0;
       const isActiveStep = runtime.combo.seqKey === seq.key && runtime.combo.stepIndex === idx;
 
-      slotEl.classList.toggle('hx-locked', !unlocked);
-      slotEl.classList.toggle('hx-cool', unlocked && cd > 0);
-      slotEl.classList.toggle('hx-active-step', isActiveStep);
-      flowEl?.classList.toggle('hidden', !gameState.flowUnlocks[sk.id]);
+      refs.slotEl.classList.toggle('hx-locked', !unlocked);
+      refs.slotEl.classList.toggle('hx-cool', unlocked && cd > 0);
+      refs.slotEl.classList.toggle('hx-active-step', isActiveStep);
+      refs.flowEl?.classList.toggle('hidden', !gameState.flowUnlocks[sk.id]);
 
       if (unlocked && cd > 0) {
-        sweepEl.style.height = `${Math.min(100, (cd / sk.cd) * 100).toFixed(0)}%`;
-        secEl.textContent = cd >= 1 ? `${Math.ceil(cd)}` : cd.toFixed(1);
+        refs.sweepEl.style.height = `${Math.min(100, (cd / sk.cd) * 100).toFixed(0)}%`;
+        refs.secEl.textContent = cd >= 1 ? `${Math.ceil(cd)}` : cd.toFixed(1);
       } else {
-        sweepEl.style.height = '0%';
-        secEl.textContent = '';
+        refs.sweepEl.style.height = '0%';
+        refs.secEl.textContent = '';
       }
     });
   }
@@ -467,7 +583,7 @@ export function updateHudAndArenaOverlay(): void {
   // Bottom-right nav alerts
   const spNav = document.getElementById('badge-sp-nav');
   if (spNav) {
-    spNav.textContent = `${spAvail} SP`;
+    spNav.textContent = `${spAvail}`;
     spNav.classList.toggle('hidden', spAvail <= 0);
   }
   const awkDot = document.getElementById('dot-awakening-nav');

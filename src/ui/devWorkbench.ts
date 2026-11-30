@@ -1,7 +1,7 @@
 import { EmberEvents } from '../core/events';
 import { SPOT_BOSS_KILLS, escapeHtml } from '../core/utils';
 import { GEAR_CATALOG, getEnhanceLabel } from '../data/gear';
-import { TERRITORIES_CONFIG } from '../data/world';
+import { SPOT_IDS, TERRITORIES_CONFIG } from '../data/world';
 import { grantPlayerExp } from '../engine/combat';
 import { ROAM } from '../engine/roam';
 import {
@@ -64,68 +64,68 @@ function renderWorkbench(): void {
     </div>
 
     <div class="dev-sec">
-      <div class="dev-sec-title">SIMULATION &amp; TOGGLES</div>
+      <div class="dev-sec-title">Simulation &amp; Toggles</div>
       <div style="display:flex;flex-wrap:wrap;gap:6px">
         ${[1, 2, 4, 8, 16]
           .map(
             (s) =>
-              `<button class="hx-btn hx-sm" style="${runtime.simSpeed === s ? 'box-shadow:0 0 0 1px #000,0 0 0 2px var(--bdo-gold-hi)' : ''}" data-dev-speed="${s}" type="button">${s}x</button>`,
+              `<button class="obs-btn is-sm ${runtime.simSpeed === s ? 'is-gold' : ''}" data-dev-speed="${s}" type="button">${s}x</button>`,
           )
           .join('')}
       </div>
       <div class="dev-grid">
-        <button class="hx-btn hx-sm" data-dev-act="toggle-debug" type="button">Roam Debug: ${tele.debugOverlay ? 'ON' : 'OFF'}</button>
-        <button class="hx-btn hx-sm" data-dev-act="toggle-autoboss" type="button">Auto Spot Boss: ${tele.autoBoss ? 'ON' : 'OFF'}</button>
+        <button class="obs-btn is-sm" data-dev-act="toggle-debug" type="button">Roam Debug: ${tele.debugOverlay ? 'ON' : 'OFF'}</button>
+        <button class="obs-btn is-sm" data-dev-act="toggle-autoboss" type="button">Auto Spot Boss: ${tele.autoBoss ? 'ON' : 'OFF'}</button>
       </div>
     </div>
 
     <div class="dev-sec">
-      <div class="dev-sec-title">PROGRESSION CHEATS</div>
+      <div class="dev-sec-title">Progression Cheats</div>
       <div class="dev-grid">
-        <button class="hx-btn hx-sm" data-dev-act="lv-plus" type="button">+1 Level</button>
-        <button class="hx-btn hx-sm" data-dev-act="lv-56" type="button">Set Lv. 56</button>
-        <button class="hx-btn hx-sm" data-dev-act="lv-62" type="button">Lv. 62 + Boost</button>
-        <button class="hx-btn hx-sm" data-dev-act="add-sp" type="button">+20 SP</button>
-        <button class="hx-btn hx-sm" data-dev-act="add-silver" type="button">+500K Silver</button>
-        <button class="hx-btn hx-sm" data-dev-act="add-stones" type="button">+50 W/A Stones</button>
-        <button class="hx-btn hx-sm" data-dev-act="add-mem" type="button">+25 Mem Frags</button>
-        <button class="hx-btn hx-sm" data-dev-act="add-fs" type="button">+20 Failstacks</button>
+        <button class="obs-btn is-sm" data-dev-act="lv-plus" type="button">+1 Level</button>
+        <button class="obs-btn is-sm" data-dev-act="lv-56" type="button">Set Lv. 56</button>
+        <button class="obs-btn is-sm" data-dev-act="lv-62" type="button">Lv. 62 + Boost</button>
+        <button class="obs-btn is-sm" data-dev-act="add-sp" type="button">+20 SP</button>
+        <button class="obs-btn is-sm" data-dev-act="add-silver" type="button">+500K Silver</button>
+        <button class="obs-btn is-sm" data-dev-act="add-stones" type="button">+50 W/A Stones</button>
+        <button class="obs-btn is-sm" data-dev-act="add-mem" type="button">+25 Mem Frags</button>
+        <button class="obs-btn is-sm" data-dev-act="add-fs" type="button">+20 Failstacks</button>
       </div>
     </div>
 
     <div class="dev-sec">
-      <div class="dev-sec-title">WORLD &amp; BOSS CHEATS (${escapeHtml(terr.name)})</div>
+      <div class="dev-sec-title">World &amp; Boss Cheats (${escapeHtml(terr.name)})</div>
       <div class="dev-grid">
-        <button class="hx-btn hx-sm" data-dev-act="unlock-all-terr" type="button">Unlock All 5 Terrs</button>
-        <button class="hx-btn hx-sm" data-dev-act="fill-spot-kills" type="button">Fill 100 Spot Kills</button>
-        <button class="hx-btn hx-sm" data-dev-act="clear-3-spots" type="button">Clear 3 Spot Bosses</button>
-        <button class="hx-btn hx-sm" data-dev-act="summon-spot" type="button">Summon Spot Boss</button>
-        <button class="hx-btn hx-sm" data-dev-act="summon-terr" type="button">Summon Terr Boss</button>
-        <button class="hx-btn hx-sm" data-dev-act="reset-fs" type="button">Reset Failstacks</button>
+        <button class="obs-btn is-sm" data-dev-act="unlock-all-terr" type="button">Unlock All 5 Terrs</button>
+        <button class="obs-btn is-sm" data-dev-act="fill-spot-kills" type="button">Fill 100 Spot Kills</button>
+        <button class="obs-btn is-sm" data-dev-act="clear-3-spots" type="button">Clear 3 Spot Bosses</button>
+        <button class="obs-btn is-sm" data-dev-act="summon-spot" type="button">Summon Spot Boss</button>
+        <button class="obs-btn is-sm" data-dev-act="summon-terr" type="button">Summon Terr Boss</button>
+        <button class="obs-btn is-sm" data-dev-act="reset-fs" type="button">Reset Failstacks</button>
       </div>
     </div>
 
     <div class="dev-sec">
-      <div class="dev-sec-title">GEAR GRANTER (${Object.keys(GEAR_CATALOG).length} ITEMS)</div>
-      <select id="dev-gear-select" class="hx-input">${gearOptions}</select>
+      <div class="dev-sec-title">Gear Granter (${Object.keys(GEAR_CATALOG).length} Items)</div>
+      <select id="dev-gear-select" class="obs-input">${gearOptions}</select>
       <div style="display:flex;gap:6px;align-items:center">
-        <select id="dev-enh-select" class="hx-input" style="width:110px">
+        <select id="dev-enh-select" class="obs-input" style="width:116px">
           ${Array.from({ length: 21 }, (_, lv) => {
             const lbl = getEnhanceLabel(lv) || '+0';
             return `<option value="${lv}" ${lv === selectedGrantEnh ? 'selected' : ''}>+${lv} (${lbl})</option>`;
           }).join('')}
         </select>
-        <button class="hx-btn hx-sm" style="flex:1" data-dev-act="grant-gear" type="button">Grant to Bag</button>
+        <button class="obs-btn is-sm is-gold" style="flex:1" data-dev-act="grant-gear" type="button">Grant to Bag</button>
       </div>
     </div>
 
     <div class="dev-sec">
-      <div class="dev-sec-title">OFFLINE SIM &amp; SAVE VAULT</div>
+      <div class="dev-sec-title">Offline Sim &amp; Save Vault</div>
       <div class="dev-grid">
-        <button class="hx-btn hx-sm" data-dev-act="sim-1h" type="button">Sim +1h Offline</button>
-        <button class="hx-btn hx-sm" data-dev-act="sim-12h" type="button">Sim +12h Offline</button>
-        <button class="hx-btn hx-sm" data-dev-act="dl-json" type="button">Download .json</button>
-        <button class="hx-btn hx-sm" data-dev-act="folder-sync" type="button" ${isFileBackupSupported() ? '' : 'disabled'}>
+        <button class="obs-btn is-sm" data-dev-act="sim-1h" type="button">Sim +1h Offline</button>
+        <button class="obs-btn is-sm" data-dev-act="sim-12h" type="button">Sim +12h Offline</button>
+        <button class="obs-btn is-sm" data-dev-act="dl-json" type="button">Download .json</button>
+        <button class="obs-btn is-sm" data-dev-act="folder-sync" type="button" ${isFileBackupSupported() ? '' : 'disabled'}>
           ${folderName ? 'Sync Folder Now' : 'Connect Backup Dir'}
         </button>
       </div>
@@ -211,7 +211,10 @@ function applyDevAction(action: string): void {
       break;
     case 'unlock-all-terr':
       gameState.unlockedTerritories = TERRITORIES_CONFIG.length;
-      showToast('All 5 territories unlocked on World Map!', 'success');
+      SPOT_IDS.forEach((id) => {
+        gameState.unlockedSpots[id] = true;
+      });
+      showToast('All 5 territories & 15 hunting spots unlocked on World Map!', 'success');
       break;
     case 'fill-spot-kills':
       gameState.spotKills[sp.id] = SPOT_BOSS_KILLS;

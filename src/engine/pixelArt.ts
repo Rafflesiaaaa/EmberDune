@@ -1,5 +1,6 @@
 import { runtime } from '../state/store';
-import type { ClassId, HeroPoseKind } from '../types/game';
+import type { ClassId, EnemyRole, HeroPoseKind } from '../types/game';
+import { drawFactionEnemySprite, getEnemyLungeDist } from './enemyArt';
 
 export const PX = 2;
 const SPX = 1.5;
@@ -1648,6 +1649,10 @@ export interface StickmanDrawOpts {
   name?: string;
   uid?: string;
   dissolve?: number;
+  enemyRole?: EnemyRole;
+  enemyArch?: string;
+  enemyColor?: string;
+  enemyAccent?: string;
 }
 
 function resolvePoseArmAndStride(
@@ -1878,15 +1883,23 @@ export function drawStickmanCharacter(
       fy = 84;
     } else {
       const n = o.name || 'Mob';
-      ar = archOf(n);
-      const col = ar === 'soldier' ? SOLD[hash(n) % SOLD.length] : BASE[ar];
-      key = `e${n}${f & 1}${p}`;
-      c = sprite(key, 56, 68, (g) => E[ar](g, col, f & 1, a, p), 'sel');
+      ar = o.enemyArch || archOf(n);
+      const role: EnemyRole = o.enemyRole || 'skirmisher';
+      const col = o.enemyColor || (ar === 'soldier' ? SOLD[hash(n) % SOLD.length] : BASE[ar] || '#64748b');
+      const acc = o.enemyAccent || '#fbbf24';
+      key = `e2_${n}_${ar}_${role}_${col}_${f & 1}_${p}`;
+      c = sprite(
+        key,
+        56,
+        68,
+        (g) => drawFactionEnemySprite(g, { arch: ar, role, color: col, accent: acc, f: f & 1, p, a }),
+        'sel',
+      );
       ax = 27;
       fy = 65;
     }
 
-    const L0 = o.isBoss ? 10 : LUNGE[ar] || 22;
+    const L0 = o.isBoss ? 10 : getEnemyLungeDist(ar, o.enemyRole || 'skirmisher') || LUNGE[ar] || 22;
     if (p === 1) {
       off = -(ap / ws) * 6;
       if (o.isBoss) up = -(ap / ws) * 14;
@@ -1950,6 +1963,11 @@ export function drawStickmanCharacter(
   ctx.translate(lx, bob + uy + iy);
   if (!pl && (o.hitFlash || 0) > 0) ctx.rotate(-0.09 * Math.min(1, (o.hitFlash || 0) / 0.17));
   else if (tiltRad !== 0) ctx.rotate(tiltRad);
+  const mobScale = !pl && !o.isBoss ? Math.max(0.84, Math.min(1.38, o.scale || 1)) : 1;
+  if (mobScale !== 1) {
+    sxScale *= mobScale;
+    syScale *= mobScale;
+  }
   if (sxScale !== 1 || syScale !== 1) ctx.scale(sxScale, syScale);
   if (!pl) ctx.scale(-1, 1);
   ctx.drawImage(c, -ax * SPX, -fy * SPX, c.width * SPX, c.height * SPX);
@@ -1968,21 +1986,21 @@ export interface SpotTheme {
 }
 
 export const EmberTH: Record<string, SpotTheme> = {
-  bal_1: { sky: ['#243b6b', '#415a8c', '#746c8e', '#c97b53', '#f4b266'], cel: ['#fef08a', 1], far: '#334e68', gA: '#3f6234', gB: '#65a30d', prop: 'meadow', fog: 0, star: 0 },
-  bal_2: { sky: ['#1a2342', '#35325c', '#5b3f66', '#9e5348', '#d97e4a'], cel: ['#fde68a', 1], far: '#2c2b48', gA: '#3b4a2f', gB: '#57534e', prop: 'crag', fog: 0, star: 0 },
-  bal_3: { sky: ['#12102b', '#261c46', '#4a2548', '#7f313e', '#b84b3e'], cel: ['#fda4af', 1], far: '#201836', gA: '#2a2e38', gB: '#475569', prop: 'castle', fog: 0, star: 1 },
-  ser_1: { sky: ['#07201e', '#0d302c', '#14443d', '#1d5a4d', '#2c7260'], cel: ['#a7f3d0', 0], far: '#0c2a26', gA: '#16302a', gB: '#1d4d3e', prop: 'swamp', fog: '#6ee7b7', star: 0 },
-  ser_2: { sky: ['#1b0a18', '#331126', '#561830', '#7f1d2e', '#a82c3a'], cel: ['#f43f5e', 1], far: '#240f1e', gA: '#231624', gB: '#4a1d2a', prop: 'abbey', fog: '#fda4af', star: 1 },
-  ser_3: { sky: ['#0f1a18', '#1c2c26', '#2b3e33', '#3e5240', '#58694e'], cel: ['#fde68a', 0], far: '#17221d', gA: '#292524', gB: '#44403c', prop: 'palisade', fog: '#a7f3d0', star: 0 },
-  cal_1: { sky: ['#0c0e28', '#171c44', '#262f66', '#394885', '#52689c'], cel: ['#cbd5e1', 2], far: '#151c38', gA: '#182b2e', gB: '#254242', prop: 'pine', fog: '#93c5fd', star: 1 },
-  cal_2: { sky: ['#0a1330', '#12224d', '#1d3670', '#2b528c', '#4674a6'], cel: ['#f1f5f9', 2], far: '#16284d', gA: '#163354', gB: '#38bdf8', prop: 'lake', fog: '#7dd3fc', star: 1 },
-  cal_3: { sky: ['#110a24', '#20133d', '#341e5c', '#4b2d7a', '#684499'], cel: ['#e2e8f0', 2], far: '#1c1233', gA: '#1c1a30', gB: '#3b335c', prop: 'grave', fog: '#c4b5fd', star: 1 },
-  med_1: { sky: ['#2a0a0f', '#4a1216', '#7a1d1d', '#b0381f', '#e0652a'], cel: ['#fca5a5', 1], far: '#3a1212', gA: '#4a2218', gB: '#6b3222', prop: 'mesa', fog: 0, star: 0 },
-  med_2: { sky: ['#1f0b18', '#3d1526', '#66202e', '#943234', '#c25138'], cel: ['#fdba74', 1], far: '#2e1420', gA: '#362328', gB: '#573a3c', prop: 'garrison', fog: 0, star: 0 },
-  med_3: { sky: ['#120b10', '#241418', '#3d1c1c', '#5c261d', '#853822'], cel: ['#fb923c', 0], far: '#1c1216', gA: '#241c1e', gB: '#443230', prop: 'mine', fog: '#fb923c', star: 0 },
-  val_1: { sky: ['#141136', '#281e54', '#4a2e6d', '#7a4472', '#b3666c'], cel: ['#fde68a', 1], far: '#332245', gA: '#856036', gB: '#a67b46', prop: 'camp', fog: 0, star: 1 },
-  val_2: { sky: ['#070b1f', '#101840', '#1e2358', '#3b2f6a', '#6b4260'], cel: ['#fef3c7', 2], far: '#221c38', gA: '#6b4c2e', gB: '#855f38', prop: 'dune', fog: 0, star: 1 },
-  val_3: { sky: ['#09061a', '#140c36', '#241654', '#3d2475', '#683b8c'], cel: ['#e0f2fe', 2], far: '#1a113b', gA: '#4b3b52', gB: '#5fd6c4', prop: 'aakman', fog: '#5fd6c4', star: 1 },
+  bal_1: { sky: ['#1f4f8a', '#2f6db0', '#5294cc', '#8cc5e3', '#e5d9a8'], cel: ['#fef08a', 1], far: '#335c7d', gA: '#3d6331', gB: '#739e2b', prop: 'meadow', fog: 0, star: 0 },
+  bal_2: { sky: ['#1d3566', '#385587', '#6d718f', '#b37d5c', '#e8ab68'], cel: ['#fde68a', 1], far: '#333d57', gA: '#42522d', gB: '#756846', prop: 'crag', fog: 0, star: 0 },
+  bal_3: { sky: ['#10142c', '#1f2448', '#35325c', '#5c3954', '#8a4b4f'], cel: ['#fca5a5', 1], far: '#1b1f38', gA: '#2a303b', gB: '#4e5d6c', prop: 'castle', fog: '#64748b', star: 1 },
+  ser_1: { sky: ['#091f1d', '#10322c', '#194a3f', '#246352', '#3b8269'], cel: ['#a7f3d0', 0], far: '#0f2d27', gA: '#17332a', gB: '#265944', prop: 'swamp', fog: '#6ee7b7', star: 0 },
+  ser_2: { sky: ['#180814', '#300e22', '#54152c', '#7c1c2c', '#a82c3a'], cel: ['#f43f5e', 1], far: '#240e1c', gA: '#241822', gB: '#4c222e', prop: 'abbey', fog: '#fb7185', star: 1 },
+  ser_3: { sky: ['#121b18', '#202d25', '#314233', '#465942', '#637354'], cel: ['#fde68a', 0], far: '#1a241e', gA: '#2e2b24', gB: '#4b493b', prop: 'palisade', fog: '#a7b899', star: 0 },
+  cal_1: { sky: ['#0c1430', '#16244f', '#233a70', '#34548a', '#5277a3'], cel: ['#cbd5e1', 2], far: '#142140', gA: '#162d2b', gB: '#264d42', prop: 'pine', fog: '#93c5fd', star: 1 },
+  cal_2: { sky: ['#132c54', '#204478', '#316299', '#4f87b8', '#84b8d6'], cel: ['#f1f5f9', 2], far: '#1a375c', gA: '#1f4742', gB: '#367559', prop: 'lake', fog: '#7dd3fc', star: 0 },
+  cal_3: { sky: ['#100a24', '#1f143d', '#33205c', '#4c3178', '#6e4e9c'], cel: ['#e2e8f0', 2], far: '#1b1233', gA: '#1e1b30', gB: '#3b3459', prop: 'grave', fog: '#c4b5fd', star: 1 },
+  med_1: { sky: ['#2b0c10', '#4d1719', '#7d2621', '#b54724', '#e07834'], cel: ['#fca5a5', 1], far: '#3d1514', gA: '#4d261b', gB: '#783c28', prop: 'mesa', fog: '#d97706', star: 0 },
+  med_2: { sky: ['#1d0e1c', '#3b192b', '#632634', '#943d39', '#c96240'], cel: ['#fdba74', 1], far: '#2b1624', gA: '#36272b', gB: '#594240', prop: 'garrison', fog: '#fdba74', star: 0 },
+  med_3: { sky: ['#120b10', '#241418', '#3d1c1c', '#5c261d', '#8c3b23'], cel: ['#fb923c', 0], far: '#1c1216', gA: '#241c1e', gB: '#473330', prop: 'mine', fog: '#fb923c', star: 0 },
+  val_1: { sky: ['#18133b', '#30215e', '#583375', '#914e73', '#d98266'], cel: ['#fde68a', 1], far: '#3a2547', gA: '#825c34', gB: '#ad7d45', prop: 'camp', fog: '#f4a261', star: 1 },
+  val_2: { sky: ['#070b1f', '#101840', '#1d2559', '#352e69', '#593e63'], cel: ['#fef3c7', 2], far: '#1f1a36', gA: '#69492c', gB: '#8a6239', prop: 'dune', fog: 0, star: 1 },
+  val_3: { sky: ['#09061a', '#140c36', '#241654', '#382475', '#523c8a'], cel: ['#99f6e4', 2], far: '#1a113b', gA: '#3c2e47', gB: '#5fd6c4', prop: 'aakman', fog: '#5fd6c4', star: 1 },
 };
 EmberTH.balenos = EmberTH.bal_1;
 EmberTH.serendia = EmberTH.ser_1;

@@ -1,11 +1,22 @@
 export type ClassId = 'warrior' | 'wizard' | 'ninja' | 'striker' | 'archer';
 export type SpecMode = 'none' | 'awakening' | 'succession';
 export type SequenceKey = 'A' | 'B' | 'C' | 'awakening';
-export type TabId = 'character' | 'inventory' | 'worldmap' | 'skills';
+export type TabId = 'character' | 'inventory' | 'worldmap' | 'skills' | 'quests';
+export type QuestJournalTab = 'main' | 'side' | 'bonuses';
 export type SkillFilter = 'all' | 'awakening' | 'A' | 'B' | 'C' | 'passives';
 export type LogCategory = 'combat' | 'loot' | 'enhance';
 export type LogFilter = 'all' | LogCategory;
 export type ToastKind = 'info' | 'success' | 'boss' | 'error';
+export type EnemyRole = 'skirmisher' | 'bruiser' | 'charger' | 'archer' | 'caster';
+export type EnemyProjKind = 'arrow' | 'bullet' | 'bolt' | 'cannon' | 'orb';
+export type SideQuestKind = 'trial' | 'repeatable';
+export type SideQuestObjectiveType =
+  | 'kills_in_territory'
+  | 'kills_in_spot'
+  | 'spot_bosses'
+  | 'terr_bosses'
+  | 'enhances'
+  | 'total_kills';
 
 export type GearSlot =
   | 'mainhand'
@@ -159,10 +170,20 @@ export interface SpotBossConfig {
   bs: number;
 }
 
+export interface SpotEnemyDef {
+  name: string;
+  role: EnemyRole;
+  arch: string;
+  color?: string;
+  accent?: string;
+  projKind?: EnemyProjKind;
+}
+
 export interface SpotConfig {
   id: string;
   name: string;
   mobNames: string[];
+  mobDefs: SpotEnemyDef[];
   lv: number;
   hp: number;
   ap: number;
@@ -201,20 +222,64 @@ export interface TerritoryConfig {
   spots: SpotConfig[];
 }
 
+export interface PermanentBonuses {
+  ap: number;
+  aap: number;
+  dp: number;
+  hp: number;
+  acc: number;
+  eva: number;
+  crit: number;
+  spd: number;
+}
+
 export interface QuestReward {
   silver: number;
+  exp?: number;
+  skillExp?: number;
   bsW?: number;
   bsA?: number;
   mem?: number;
   sp: number;
+  failstacks?: number;
+  gearId?: string;
+  gearEnhance?: number;
+  permStats?: Partial<PermanentBonuses>;
 }
 
 export interface QuestConfig {
   id: string;
+  act: number;
+  actTitle: string;
+  territoryId: string;
+  spotId?: string;
+  lore?: string;
   title: string;
   desc: string;
   target: number;
   progress: () => number;
+  reward: QuestReward;
+  unlockSpotId?: string;
+  unlockTerritoryIdx?: number;
+}
+
+export interface SideQuestConfig {
+  id: string;
+  territoryId: string;
+  spotId?: string;
+  kind: SideQuestKind;
+  giver: string;
+  title: string;
+  desc: string;
+  lore: string;
+  objectiveType: SideQuestObjectiveType;
+  objectiveTargetId?: string;
+  target: number;
+  unlockReq: {
+    minTerritoryIdx?: number;
+    spotId?: string;
+    minQuestIndex?: number;
+  };
   reward: QuestReward;
 }
 
@@ -269,7 +334,13 @@ export interface GameState {
   skillLevels: Record<string, number>;
   flowUnlocks: Record<string, boolean>;
   passives: Record<string, number>;
+  questSchemaVersion?: number;
   questIndex: number;
+  unlockedSpots: Record<string, boolean>;
+  sideQuestProgress: Record<string, number>;
+  sideQuestCompletions: Record<string, number>;
+  trackedSideQuestId: string | null;
+  permanentBonuses: PermanentBonuses;
   currencies: CurrenciesState;
   trashLoot: TrashLootState;
   autoSellTrash: boolean;
@@ -282,7 +353,9 @@ export interface GameState {
   regionKills: Record<string, number>;
   bossKills: Record<string, number>;
   spotKills: Record<string, number>;
+  spotTotalKills: Record<string, number>;
   spotBossCleared: Record<string, boolean>;
+  spotBossKills: Record<string, number>;
   bossDropStreak: Record<string, number>;
   stats: GameStats;
   lastSaveTimestamp: number;
@@ -301,6 +374,7 @@ export interface EnemyEntity {
   id: string;
   name: string;
   isBoss: boolean;
+  isElite?: boolean;
   maxHp: number;
   hp: number;
   ap: number;
@@ -378,6 +452,9 @@ export interface RuntimeState {
   floatingTexts: FloatingTextItem[];
   screenShake: number;
   activeTab: TabId;
+  questJournalTab: QuestJournalTab;
+  questJournalZone: string;
+  questRailCollapsed: boolean;
   skillFilter: SkillFilter;
   logFilter: LogFilter;
   logExpanded: boolean;
@@ -481,6 +558,12 @@ export interface RoamEnemy extends EnemyEntity {
   tele: number;
   variant: number;
   bsv?: number;
+  role?: EnemyRole;
+  arch?: string;
+  accentColor?: string;
+  moveSpeed?: number;
+  engageRange?: number;
+  projKind?: EnemyProjKind;
 }
 
 export interface RoamGroup {
@@ -596,6 +679,7 @@ export interface RoamProj {
   dur: number;
   r: number;
   fromBoss?: boolean;
+  kind?: EnemyProjKind;
 }
 
 export interface RoamBossState {

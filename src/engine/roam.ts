@@ -22,6 +22,8 @@ import {
 } from '../state/store';
 import type {
   ClassId,
+  EnemyProjKind,
+  EnemyRole,
   RoamBossState,
   RoamDmg,
   RoamEnemy,
@@ -30,6 +32,7 @@ import type {
   RoamPlayer,
   RoamProj,
   RoamVfx,
+  SpotEnemyDef,
   VfxCastContext,
   VfxCastTarget,
   VfxParticle,
@@ -49,11 +52,15 @@ import {
   resolveHeroPose,
 } from './pixelArt';
 import {
-  drawBiomeProp,
+  PROP_CELL,
   drawBiomeWeather,
+  drawHorizonHaze,
   drawOrganicTerrain,
   drawRoamBackdrop,
+  drawWorldPropItem,
   getHorizonY,
+  getPropCellItems,
+  resetBiomeProps,
   resetBiomeWeather,
   resetTerrainChunks,
   stepBiomeWeather,
@@ -67,6 +74,8 @@ import {
 } from './vfx';
 
 const TILT = 0.62;
+const LANE_Y_MIN = -175;
+const LANE_Y_MAX = 185;
 const CELL = 520;
 const RANGE_LOAD = 2;
 const RANGE_UNLOAD = 3;
@@ -84,6 +93,7 @@ interface RoamState {
   ctx: CanvasRenderingContext2D | null;
   w: number;
   h: number;
+  renderScale: number;
   camX: number;
   camY: number;
   time: number;
@@ -132,6 +142,7 @@ const R: RoamState = {
   ctx: null,
   w: 800,
   h: 450,
+  renderScale: 1,
   camX: 0,
   camY: 0,
   time: 0,
@@ -199,6 +210,33 @@ function w2s(wx: number, wy: number): [number, number] {
     Math.round(R.w * 0.5 + (wx - R.camX)),
     Math.round(R.h * 0.56 + (wy - R.camY) * TILT),
   ];
+}
+
+function getCameraYBounds(): [number, number] {
+  const horizonY = getHorizonY(R.h);
+  const topCamMax = LANE_Y_MIN - (horizonY + 30 - R.h * 0.56) / TILT;
+  const botCamMin = LANE_Y_MAX - (R.h - 22 - R.h * 0.56) / TILT;
+  if (botCamMin > topCamMax) {
+    const mid = (botCamMin + topCamMax) * 0.5;
+    return [mid, mid];
+  }
+  return [botCamMin, topCamMax];
+}
+
+function clampCamY(val: number): number {
+  const [minCamY, maxCamY] = getCameraYBounds();
+  return clamp(val, minCamY, maxCamY);
+}
+
+function getPlayableYBounds(): [number, number] {
+  const horizonY = getHorizonY(R.h);
+  const minY = Math.max(LANE_Y_MIN, R.camY + (horizonY + 30 - R.h * 0.56) / TILT);
+  const maxY = Math.min(LANE_Y_MAX, R.camY + (R.h - 22 - R.h * 0.56) / TILT);
+  if (minY > maxY) {
+    const mid = (minY + maxY) * 0.5;
+    return [mid, mid];
+  }
+  return [minY, maxY];
 }
 
 function dist2(ax: number, ay: number, bx: number, by: number): number {
@@ -325,17 +363,26 @@ function findMobById(id: string | null): RoamEnemy | null {
   return null;
 }
 
+const cachedLiveMobs: RoamEnemy[] = [];
+let liveMobsDirty = true;
+
+function markLiveMobsDirty(): void {
+  liveMobsDirty = true;
+}
+
 function liveMobs(): RoamEnemy[] {
-  const out: RoamEnemy[] = [];
+  if (!liveMobsDirty) return cachedLiveMobs;
+  cachedLiveMobs.length = 0;
   if (R.boss && R.boss.mob && R.boss.mob.state !== 'dead' && R.boss.introT <= 0) {
-    out.push(R.boss.mob);
+    cachedLiveMobs.push(R.boss.mob);
   }
   for (const g of R.cells.values()) {
     for (const m of g.mobs) {
-      if (m.state !== 'dead') out.push(m);
+      if (m.state !== 'dead') cachedLiveMobs.push(m);
     }
   }
-  return out;
+  liveMobsDirty = false;
+  return cachedLiveMobs;
 }
 
 function mulberry32(a: number): () => number {
@@ -370,44 +417,92 @@ function syncTerrain(): void {
   R.pal = buildPalette(sp.id);
 }
 
+const ROLE_TUNING: Record<
+  EnemyRole,
+  {
+    hp: number;
+    ap: number;
+    dp: number;
+    scale: number;
+    speed: number;
+    range: number;
+    atkInt: number;
+    tele: number;
+  }
+> = {
+  skirmisher: { hp: 0.96, ap: 1.0, dp: 0.95, scale: 0.96, speed: 92, range: 54, atkInt: 1.48, tele: 0.28 },
+  bruiser: { hp: 1.38, ap: 1.16, dp: 1.25, scale: 1.1, speed: 74, range: 58, atkInt: 1.95, tele: 0.38 },
+  charger: { hp: 0.92, ap: 1.12, dp: 0.9, scale: 1.0, speed: 124, range: 50, atkInt: 1.38, tele: 0.24 },
+  archer: { hp: 0.82, ap: 0.96, dp: 0.84, scale: 0.94, speed: 88, range: 170, atkInt: 1.68, tele: 0.32 },
+  caster: { hp: 0.86, ap: 1.1, dp: 0.84, scale: 0.98, speed: 82, range: 155, atkInt: 1.92, tele: 0.42 },
+};
+
 function spawnGroup(cx: number, cy: number): RoamGroup {
   const sp = curSpotCfg();
   const cellHash = (hash2(cx, cy, R.seed) * 4294967296) >>> 0;
   const rr = mulberry32(cellHash);
   const gid = Math.floor(hash2(cx, cy, 9) * 1e9);
   const gx = (cx + 0.22 + rr() * 0.56) * CELL;
-  const gy = (cy + 0.22 + rr() * 0.56) * CELL;
+  const laneSpan = Math.max(40, LANE_Y_MAX - LANE_Y_MIN - 96);
+  const gy = clamp(LANE_Y_MIN + 48 + rr() * laneSpan, LANE_Y_MIN + 24, LANE_Y_MAX - 24);
   const count = 5;
   const eliteIdx = rr() < 0.28 ? (rr() * count) | 0 : -1;
+  const defs: SpotEnemyDef[] = sp.mobDefs?.length
+    ? sp.mobDefs
+    : sp.mobNames.map((name) => ({ name, role: 'skirmisher' as const, arch: 'rebel' }));
+
+  // Fisher-Yates shuffle a copy of the spot's BDO enemy pool so each pack mixes all types cleanly
+  const pool = [...defs];
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = (rr() * (i + 1)) | 0;
+    const tmp = pool[i];
+    pool[i] = pool[j];
+    pool[j] = tmp;
+  }
+
   const mobs: RoamEnemy[] = [];
 
   for (let i = 0; i < count; i++) {
-    const a = (i / count) * 6.28 + rr() * 0.6;
-    const d = 35 + rr() * 75;
+    const def = pool[i % pool.length];
+    const role: EnemyRole = def.role || 'skirmisher';
+    const tune = ROLE_TUNING[role];
     const isElite = i === eliteIdx;
-    const isRanged = !isElite && rr() < 0.3;
-    const scale = isElite ? 1.25 : 0.92 + rr() * 0.16;
-    const hp = Math.round(sp.hp * (isElite ? 1.9 : 0.85 + rr() * 0.3));
-    const nm = (isElite ? 'Elite ' : '') + sp.mobNames[(i + ((rr() * 3) | 0)) % sp.mobNames.length];
-    const spdMult = 0.8 + rr() * 0.3;
+    const isRanged = role === 'archer' || role === 'caster';
+
+    const a = (i / count) * Math.PI * 2 + (rr() - 0.5) * 0.45;
+    const d = (isRanged ? 84 : 52) + rr() * 42;
+    const scale = Number(((tune.scale + (rr() - 0.5) * 0.06) * (isElite ? 1.2 : 1)).toFixed(2));
+    const hp = Math.round(sp.hp * tune.hp * (isElite ? 1.75 : 0.9 + rr() * 0.2));
+    const nm = (isElite ? 'Elite ' : '') + def.name;
+    const spdMult = 0.88 + rr() * 0.24;
+    const mx = gx + Math.cos(a) * d;
+    const my = clamp(gy + Math.sin(a) * d * 0.72, LANE_Y_MIN + 18, LANE_Y_MAX - 18);
+    const atkInt = tune.atkInt * spdMult;
 
     mobs.push({
       id: 'm' + R.nextId++,
       gid,
       name: nm,
       isBoss: false,
+      isElite,
       maxHp: hp,
       hp,
-      ap: Math.round(sp.ap * (isElite ? 1.3 : 1)),
-      dp: sp.dp,
+      ap: Math.round(sp.ap * tune.ap * (isElite ? 1.25 : 1)),
+      dp: Math.round(sp.dp * tune.dp),
       eva: sp.eva,
       acc: sp.acc,
       scale,
-      color: curTerr().theme,
-      x: gx + Math.cos(a) * d,
-      y: gy + Math.sin(a) * d,
-      homeX: gx,
-      homeY: gy,
+      color: def.color || curTerr().theme,
+      accentColor: def.accent || '#fbbf24',
+      role,
+      arch: def.arch,
+      moveSpeed: Math.round(tune.speed * (isElite ? 1.08 : 1)),
+      engageRange: tune.range,
+      projKind: isRanged ? def.projKind || (role === 'caster' ? 'orb' : 'arrow') : undefined,
+      x: mx,
+      y: my,
+      homeX: mx,
+      homeY: my,
       vx: 0,
       vy: 0,
       face: rr() < 0.5 ? -1 : 1,
@@ -417,9 +512,9 @@ function spawnGroup(cx: number, cy: number): RoamGroup {
       animPhase: rr() * 6.28,
       atkT: 0,
       attackTimer: 0,
-      attackInterval: (isRanged ? 1.9 : 1.55) * spdMult,
-      atkCd: 0.4 + rr() * 0.8,
-      atkInt: (isRanged ? 1.9 : 1.55) * spdMult,
+      attackInterval: atkInt,
+      atkCd: 0.35 + rr() * 0.75,
+      atkInt,
       windup: 0,
       tele: 0,
       hitFlash: 0,
@@ -435,21 +530,22 @@ function spawnGroup(cx: number, cy: number): RoamGroup {
 
 function updateCells(): void {
   const pcx = Math.floor(R.p.x / CELL);
-  const pcy = Math.floor(R.p.y / CELL);
-  for (let dy = -RANGE_LOAD; dy <= RANGE_LOAD; dy++) {
-    for (let dx = -RANGE_LOAD; dx <= RANGE_LOAD; dx++) {
-      const key = `${pcx + dx},${pcy + dy}`;
-      if (!R.cells.has(key)) {
-        R.cells.set(key, spawnGroup(pcx + dx, pcy + dy));
-      }
+  let changed = false;
+  for (let dx = -RANGE_LOAD; dx <= RANGE_LOAD; dx++) {
+    const key = `${pcx + dx},0`;
+    if (!R.cells.has(key)) {
+      R.cells.set(key, spawnGroup(pcx + dx, 0));
+      changed = true;
     }
   }
   for (const [key] of R.cells) {
     const [cx, cy] = key.split(',').map(Number);
-    if (Math.abs(cx - pcx) > RANGE_UNLOAD || Math.abs(cy - pcy) > RANGE_UNLOAD) {
+    if (cy !== 0 || Math.abs(cx - pcx) > RANGE_UNLOAD) {
       R.cells.delete(key);
+      changed = true;
     }
   }
+  if (changed) markLiveMobsDirty();
 }
 
 function dropItem(wx: number, wy: number, kind: RoamPickup['kind'], amount: number, tplId?: string): void {
@@ -457,12 +553,13 @@ function dropItem(wx: number, wy: number, kind: RoamPickup['kind'], amount: numb
     const oldest = R.pickups.shift();
     if (oldest) collectItem(oldest);
   }
+  const [minY, maxY] = getPlayableYBounds();
   const a = Math.random() * 6.28;
   const sp = 55 + Math.random() * 70;
   R.pickups.push({
     id: R.nextId++,
     x: wx,
-    y: wy,
+    y: clamp(wy, minY, maxY),
     vx: Math.cos(a) * sp,
     vy: Math.sin(a) * sp,
     z: 8,
@@ -479,7 +576,7 @@ function dropItem(wx: number, wy: number, kind: RoamPickup['kind'], amount: numb
 
 function dropFrom(m: RoamEnemy): void {
   const sp = curSpotCfg();
-  const em = m.scale > 1.05 ? 1.8 : 1;
+  const em = m.isElite ?? m.scale > 1.18 ? 1.8 : 1;
   const sil = Math.round(sp.silver * em * (0.9 + Math.random() * 0.25));
   dropItem(m.x, m.y, 'silver', sil);
   dropItem(m.x, m.y, 'trash', Math.round(sp.trashVal * em));
@@ -583,6 +680,7 @@ function onPlayerKilled(mob: RoamEnemy): void {
       R.boss = null;
       R.bossDeaths = 0;
       runtime.isBossFight = false;
+      markLiveMobsDirty();
       EmberEvents.emit('ui:refresh', undefined);
     }
   }
@@ -707,6 +805,7 @@ function dealDamage(
       m.hp = 0;
       m.state = 'dead';
       m.deadT = m.isBoss ? 1.5 : 0.7;
+      markLiveMobsDirty();
 
       if (m.isBoss) {
         handleEnemyDefeated(m);
@@ -714,7 +813,7 @@ function dealDamage(
         R.bossDeaths = 0;
       } else {
         const spot = curSpotCfg();
-        const em = m.scale > 1.05 ? 1.8 : 1;
+        const em = m.isElite ?? m.scale > 1.18 ? 1.8 : 1;
         registerKills(1);
         gameState.stats.totalKills += 1;
         const expDrop = Math.round(spot.exp * em);
@@ -765,10 +864,11 @@ function startBoss(kind: 'spot' | 'terr'): boolean {
     });
   }
 
+  const [minY, maxY] = getPlayableYBounds();
   const ang = (Math.random() - 0.5) * 1.4;
   const dist = 190;
   const bx = R.p.x + (R.p.face || 1) * Math.cos(ang) * dist;
-  const by = R.p.y + Math.sin(ang) * dist * 0.7;
+  const by = clamp(R.p.y + Math.sin(ang) * dist * 0.7, minY, maxY);
 
   const isSpot = kind === 'spot';
   const cfg = isSpot ? s.sb : t.boss;
@@ -829,6 +929,7 @@ function startBoss(kind: 'spot' | 'terr'): boolean {
   };
   R.bossDeaths = 0;
   runtime.isBossFight = true;
+  markLiveMobsDirty();
 
   addVfx('awk_transform', bx, by, mob.color, 1, 0.9);
   EmberEvents.emit('boss:spawned', {
@@ -871,6 +972,8 @@ function stepPlayer(dt: number): void {
     if (p.afterimages[i].a <= 0) p.afterimages.splice(i, 1);
   }
 
+  const [minY, maxY] = getPlayableYBounds();
+
   if (R.deadT > 0) {
     R.deadT = Math.max(0, R.deadT - dt);
     if (R.deadT <= 0) {
@@ -884,7 +987,7 @@ function stepPlayer(dt: number): void {
         const d = Math.hypot(dx, dy) || 1;
         if (d < 140) {
           m.x += (dx / d) * 110;
-          m.y += (dy / d) * 110;
+          m.y = clamp(m.y + (dy / d) * 110, minY, maxY);
         }
       }
       addFloat(p.x, p.y - 24, 'Revived!', '#34d399', 14);
@@ -951,7 +1054,11 @@ function stepPlayer(dt: number): void {
       } else {
         const a = Math.random() * 6.28;
         const d = 140 + Math.random() * 160;
-        p.wp = { x: p.x + Math.cos(a) * d, y: p.y + Math.sin(a) * d };
+        const wpPad = Math.min(14, (maxY - minY) * 0.25);
+        p.wp = {
+          x: p.x + Math.cos(a) * d,
+          y: clamp(p.y + Math.sin(a) * d, minY + wpPad, maxY - wpPad),
+        };
         p.wait = 0.5 + Math.random() * 0.9;
       }
     }
@@ -968,7 +1075,7 @@ function stepPlayer(dt: number): void {
   p.vy = my * spd;
   p.moveSpeed = Math.hypot(p.vx, p.vy);
   p.x += p.vx * dt;
-  p.y += p.vy * dt;
+  p.y = clamp(p.y + p.vy * dt, minY, maxY);
 
   if (Math.abs(p.vx) > 6) p.face = p.vx >= 0 ? 1 : -1;
 
@@ -997,6 +1104,7 @@ function stepPlayer(dt: number): void {
 function stepMobs(dt: number): void {
   const p = R.p;
   const mobs = liveMobs();
+  const [minY, maxY] = getPlayableYBounds();
 
   for (const g of R.cells.values()) {
     let alive = 0;
@@ -1010,11 +1118,16 @@ function stepMobs(dt: number): void {
       g.respawn += dt;
       if (g.respawn >= 4.2) {
         g.respawn = 0;
-        const fresh = spawnGroup(Math.floor(g.x / CELL), Math.floor(g.y / CELL));
+        const fresh = spawnGroup(Math.floor(g.x / CELL), 0);
         g.mobs = fresh.mobs;
+        markLiveMobsDirty();
       }
     }
   }
+
+  // Pre-compute aggro state & surround slots so packs fan out cleanly instead of stacking
+  const aggroMelee: RoamEnemy[] = [];
+  const aggroRanged: RoamEnemy[] = [];
 
   for (const m of mobs) {
     m.phase += dt * 5;
@@ -1025,68 +1138,198 @@ function stepMobs(dt: number): void {
       if (m.dpShredTimer <= 0) m.dpShred = 0;
     }
 
+    m.homeY = clamp(m.homeY, minY, maxY);
+    const role: EnemyRole = m.role || 'skirmisher';
+    const isRanged = role === 'archer' || role === 'caster' || m.bsv === 0;
+    const awareDist = role === 'charger' ? AWARE * 1.3 : AWARE;
     const dP = Math.hypot(p.x - m.x, p.y - m.y);
     const dHome = Math.hypot(m.x - m.homeX, m.y - m.homeY);
 
     if (m.isBoss) {
       m.state = dP <= 95 ? 'attack' : 'aggro';
-    } else if (m.state === 'idle' && dP < AWARE && R.deadT <= 0) {
+    } else if (m.state === 'idle' && dP < awareDist && R.deadT <= 0) {
       m.state = 'aggro';
     } else if (!m.isBoss && dHome > LEASH) {
       m.state = 'idle';
     }
 
+    if (!m.isBoss && m.state !== 'idle') {
+      if (isRanged) aggroRanged.push(m);
+      else aggroMelee.push(m);
+    }
+  }
+
+  aggroMelee.sort((a, b) => a.id.localeCompare(b.id));
+  aggroRanged.sort((a, b) => a.id.localeCompare(b.id));
+  const surroundSlot = new Map<string, { x: number; y: number }>();
+
+  const meleeCount = aggroMelee.length;
+  for (let i = 0; i < meleeCount; i++) {
+    const m = aggroMelee[i];
+    const role: EnemyRole = m.role || 'skirmisher';
+    const wantR = m.engageRange || ROLE_TUNING[role].range;
+    const jitter = ((hashStr(m.id) % 19) - 9) * 0.032;
+    const ang = (i / Math.max(1, meleeCount)) * Math.PI * 2 + jitter;
+    const ringR = Math.max(44, wantR * 0.94) + (i % 2) * 14;
+    surroundSlot.set(m.id, {
+      x: p.x + Math.cos(ang) * ringR,
+      y: clamp(p.y + Math.sin(ang) * ringR * 0.72, minY, maxY),
+    });
+  }
+
+  const rangedCount = aggroRanged.length;
+  for (let i = 0; i < rangedCount; i++) {
+    const m = aggroRanged[i];
+    const role: EnemyRole = m.role || 'archer';
+    const wantR = m.engageRange || ROLE_TUNING[role].range;
+    const jitter = ((hashStr(m.id) % 17) - 8) * 0.03;
+    const ang = (i / Math.max(1, rangedCount)) * Math.PI * 2 + 0.52 + jitter;
+    const ringR = wantR * 0.92 + (i % 2) * 14;
+    surroundSlot.set(m.id, {
+      x: p.x + Math.cos(ang) * ringR,
+      y: clamp(p.y + Math.sin(ang) * ringR * 0.72, minY, maxY),
+    });
+  }
+
+  for (const m of mobs) {
+    const role: EnemyRole = m.role || 'skirmisher';
+    const isRanged = role === 'archer' || role === 'caster' || m.bsv === 0;
+    const dP = Math.hypot(p.x - m.x, p.y - m.y);
+    const dHome = Math.hypot(m.x - m.homeX, m.y - m.homeY);
+
     if (m.state === 'idle') {
-      if (dHome > 18) {
+      if (dHome > 12) {
         const ang = Math.atan2(m.homeY - m.y, m.homeX - m.x);
-        m.x += Math.cos(ang) * 42 * dt;
-        m.y += Math.sin(ang) * 42 * dt;
+        m.x += Math.cos(ang) * 44 * dt;
+        m.y += Math.sin(ang) * 44 * dt;
         m.face = m.homeX >= m.x ? 1 : -1;
       }
+      m.y = clamp(m.y, minY, maxY);
       continue;
     }
 
-    const wantRange = m.isBoss ? 86 : m.bsv === 0 ? 155 : 54;
-    if (dP > wantRange && R.deadT <= 0) {
-      const ang = Math.atan2(p.y - m.y, p.x - m.x);
-      const mSpd = m.isBoss ? (m.rage ? 128 : 104) : 84;
-      m.x += Math.cos(ang) * mSpd * dt;
-      m.y += Math.sin(ang) * mSpd * dt;
-      m.face = p.x >= m.x ? 1 : -1;
-    } else if (R.deadT <= 0) {
+    const wantRange = m.isBoss ? 86 : m.engageRange || (isRanged ? 160 : 54);
+    const mSpd = m.isBoss ? (m.rage ? 128 : 104) : m.moveSpeed || ROLE_TUNING[role].speed;
+    const slot = surroundSlot.get(m.id);
+
+    if (m.isBoss) {
+      if (dP > wantRange && R.deadT <= 0) {
+        const ang = Math.atan2(p.y - m.y, p.x - m.x);
+        m.x += Math.cos(ang) * mSpd * dt;
+        m.y += Math.sin(ang) * mSpd * dt;
+        m.face = p.x >= m.x ? 1 : -1;
+      }
+    } else if (R.deadT <= 0 && slot) {
+      if (isRanged && dP < 72 && m.tele <= 0) {
+        const ang = Math.atan2(m.y - p.y, m.x - p.x);
+        m.x += Math.cos(ang) * (mSpd * 0.72) * dt;
+        m.y += Math.sin(ang) * (mSpd * 0.55) * dt;
+        m.face = p.x >= m.x ? 1 : -1;
+      } else {
+        const sd = Math.hypot(slot.x - m.x, slot.y - m.y);
+        const moveThresh = dP > wantRange + 14 ? 8 : 14;
+        if (sd > moveThresh && m.tele <= 0) {
+          const ang = Math.atan2(slot.y - m.y, slot.x - m.x);
+          const pace = dP > wantRange + 16 ? mSpd : mSpd * 0.78;
+          const step = Math.min(sd, pace * dt);
+          m.x += Math.cos(ang) * step;
+          m.y += Math.sin(ang) * step;
+          m.face = p.x >= m.x ? 1 : -1;
+        }
+      }
+    }
+
+    const canStrike =
+      R.deadT <= 0 &&
+      (m.isBoss
+        ? dP <= wantRange + 18
+        : isRanged
+          ? dP <= wantRange + 28 && dP >= 52
+          : dP <= wantRange + 20);
+
+    if (canStrike) {
       m.face = p.x >= m.x ? 1 : -1;
       if (m.tele > 0) {
         m.tele -= dt;
         if (m.tele <= 0) {
-          m.atkT = 0.25;
+          m.atkT = 0.26;
           if (m.isBoss) {
             const mult = m.rage ? 1.55 : 1.28;
             if (dP < 125) hitPlayer(m, mult);
             addVfx(m.rage ? 'grave_lava' : 'slam', m.x, m.y, m.color, m.face, 0.55);
-          } else if (m.bsv === 0) {
+          } else if (isRanged) {
             const a = Math.atan2(p.y - m.y, p.x - m.x);
+            const pKind: EnemyProjKind = m.projKind || (role === 'caster' ? 'orb' : 'arrow');
+            const pSpeed = pKind === 'bullet' ? 320 : pKind === 'arrow' || pKind === 'bolt' ? 275 : pKind === 'cannon' ? 210 : 230;
             R.projectiles.push({
               x: m.x,
               y: m.y - 12,
-              vx: Math.cos(a) * 240,
-              vy: Math.sin(a) * 240,
+              vx: Math.cos(a) * pSpeed,
+              vy: Math.sin(a) * pSpeed,
               dmg: m.ap,
-              color: m.color,
+              color: m.accentColor || m.color,
               t: 0,
-              dur: 1.1,
-              r: 5,
+              dur: 1.2,
+              r: pKind === 'cannon' ? 7 : 5,
               fromBoss: false,
+              kind: pKind,
             });
           } else {
-            hitPlayer(m, 1);
+            hitPlayer(m, role === 'bruiser' ? 1.1 : 1);
           }
           m.atkCd = m.atkInt / (m.rage ? 1.25 : 1);
         }
       } else {
         m.atkCd -= dt;
         if (m.atkCd <= 0) {
-          m.tele = m.isBoss ? 0.55 : 0.28;
+          m.tele = m.isBoss ? 0.55 : ROLE_TUNING[role].tele;
         }
+      }
+    }
+    m.y = clamp(m.y, minY, maxY);
+  }
+
+  // Pairwise soft mob-to-mob repulsion pass so sprites stay readable and never stack
+  const mobCount = mobs.length;
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < mobCount; i++) {
+      const a = mobs[i];
+      for (let j = i + 1; j < mobCount; j++) {
+        const b = mobs[j];
+        const minDist =
+          32 * ((a.scale + b.scale) * 0.5) +
+          (a.isBoss || b.isBoss ? 12 : 0) +
+          (a.isElite || b.isElite ? 5 : 0);
+        const dx = b.x - a.x;
+        const dy = (b.y - a.y) / 0.72;
+        const d2 = dx * dx + dy * dy;
+        if (d2 >= minDist * minDist) continue;
+
+        let nx = 1;
+        let ny = 0;
+        let dist = Math.sqrt(d2);
+        if (dist < 0.001) {
+          const ang = (hashStr(a.id + b.id) % 628) / 100;
+          nx = Math.cos(ang);
+          ny = Math.sin(ang);
+          dist = 0.001;
+        } else {
+          nx = dx / dist;
+          ny = dy / dist;
+        }
+
+        const pen = minDist - dist;
+        const step = Math.min(pen * 0.52, 145 * dt);
+        const wA = a.isBoss ? 0.15 : a.tele > 0 ? 0.25 : 0.5;
+        const wB = b.isBoss ? 0.15 : b.tele > 0 ? 0.25 : 0.5;
+        const wSum = wA + wB || 1;
+        const pushA = step * (wA / wSum) * 2;
+        const pushB = step * (wB / wSum) * 2;
+
+        a.x -= nx * pushA;
+        a.y = clamp(a.y - ny * pushA * 0.72, minY, maxY);
+        b.x += nx * pushB;
+        b.y = clamp(b.y + ny * pushB * 0.72, minY, maxY);
       }
     }
   }
@@ -1094,6 +1337,7 @@ function stepMobs(dt: number): void {
 
 function stepPickups(dt: number): void {
   const p = R.p;
+  const [minY, maxY] = getPlayableYBounds();
   for (let i = R.pickups.length - 1; i >= 0; i--) {
     const pk = R.pickups[i];
     pk.age += dt;
@@ -1119,6 +1363,7 @@ function stepPickups(dt: number): void {
       pk.x += Math.cos(ang) * spd * dt;
       pk.y += Math.sin(ang) * spd * dt;
     }
+    pk.y = clamp(pk.y, minY, maxY);
 
     if (d < 22 || pk.age > 24) {
       collectItem(pk);
@@ -1186,6 +1431,11 @@ function stepEffects(dt: number): void {
         variant: 0,
       };
       hitPlayer(dummy, 1);
+      if (pr.kind === 'cannon') {
+        addVfx('slam', pr.x, pr.y, pr.color || '#fb923c', 1, 0.35);
+      } else if (pr.kind === 'orb') {
+        addVfx('hit_spark', pr.x, pr.y, pr.color || '#a855f7', 1, 0.22);
+      }
       R.projectiles.splice(i, 1);
       continue;
     }
@@ -1196,7 +1446,10 @@ function stepEffects(dt: number): void {
 
   if (R.boss) {
     if (R.boss.riftT > 0) R.boss.riftT = Math.max(0, R.boss.riftT - dt);
-    if (R.boss.introT > 0) R.boss.introT = Math.max(0, R.boss.introT - dt);
+    if (R.boss.introT > 0) {
+      R.boss.introT = Math.max(0, R.boss.introT - dt);
+      if (R.boss.introT <= 0) markLiveMobsDirty();
+    }
   }
 
   // Auto-Spot-Boss check
@@ -1236,39 +1489,26 @@ function drawTerrain(c: CanvasRenderingContext2D): void {
   // Layered pixel sky, stars, sun/moon & dual parallax silhouettes
   drawRoamBackdrop(c, R.w, R.h, camX, R.time, spotId, terrId, runtime.isBossFight);
 
-  // Soft horizon transition haze over the northern ground edge
-  const theme = EmberTH[spotId] || EmberTH[terrId] || EmberTH.bal_1;
-  const fogCol = typeof theme.fog === 'string' ? theme.fog : theme.sky[theme.sky.length - 1];
-  const haze = c.createLinearGradient(0, horizonY, 0, horizonY + 26);
-  haze.addColorStop(0, `${fogCol}55`);
-  haze.addColorStop(1, 'rgba(0,0,0,0)');
-  c.fillStyle = haze;
-  c.fillRect(0, horizonY, R.w, 26);
-}
-
-function drawProp(c: CanvasRenderingContext2D, wx: number, wy: number, kind: number, _themeColor: string): void {
-  const [sx, sy] = w2s(wx, wy);
-  const horizonY = getHorizonY(R.h);
-  if (sx < -60 || sx > R.w + 60 || sy < horizonY + 10 || sy > R.h + 60) return;
-
-  drawBiomeProp(c, sx, sy, curSpotCfg().id, curTerr().id, kind);
+  // Cached horizon transition haze over the northern ground edge
+  drawHorizonHaze(c, R.w, horizonY, spotId, terrId);
 }
 
 function drawEnemy(c: CanvasRenderingContext2D, m: RoamEnemy): void {
   const [sx, sy] = w2s(m.x, m.y);
-  if (sx < -120 || sx > R.w + 120 || sy < -120 || sy > R.h + 120) return;
+  const horizonY = getHorizonY(R.h);
+  if (sx < -120 || sx > R.w + 120 || sy < horizonY + 18 || sy > R.h + 120) return;
 
   if (m.tele > 0) {
-    roCircle(
-      c,
-      sx,
-      sy,
-      m.isBoss ? 86 : 36,
-      (m.isBoss ? 86 : 36) * TILT,
-      'rgba(239,68,68,0.16)',
-      '#ef4444',
-      2,
-    );
+    const role = m.role || 'skirmisher';
+    if (m.isBoss || role === 'bruiser' || role === 'charger') {
+      const rx = m.isBoss ? 86 : role === 'bruiser' ? 42 : 34;
+      roCircle(c, sx, sy, rx, rx * TILT, 'rgba(239,68,68,0.16)', '#ef4444', 2);
+    } else if (role === 'caster') {
+      const acc = m.accentColor || '#a855f7';
+      roCircle(c, sx, sy, 26, 26 * TILT, 'rgba(168,85,247,0.14)', acc, 1.5);
+    } else if (role === 'archer') {
+      roCircle(c, sx, sy, 18, 18 * TILT, 'rgba(251,191,36,0.14)', '#fbbf24', 1.5);
+    }
   }
 
   const dissolveAmt = m.state === 'dead' ? clamp(1 - m.deadT / 0.7, 0, 1) : 0;
@@ -1285,20 +1525,24 @@ function drawEnemy(c: CanvasRenderingContext2D, m: RoamEnemy): void {
     uid: m.id,
     scale: m.scale || 1,
     phase: m.phase,
-    attackProgress: m.atkT > 0 ? 1 - m.atkT / 0.25 : m.tele > 0 ? 0.25 : 0,
+    attackProgress: m.atkT > 0 ? 1 - m.atkT / 0.26 : m.tele > 0 ? 0.25 : 0,
     hitFlash: m.hitFlash,
     dissolve: dissolveAmt,
+    enemyRole: m.role,
+    enemyArch: m.arch,
+    enemyColor: m.color,
+    enemyAccent: m.accentColor,
   });
   c.restore();
 
-  if (m.state !== 'dead' && (m.hp < m.maxHp || m.isBoss)) {
-    const bw = m.isBoss ? 78 : 36;
+  if (m.state !== 'dead' && (m.hp < m.maxHp || m.isBoss || m.isElite)) {
+    const bw = m.isBoss ? 78 : m.isElite ? 44 : 36;
     const bx = sx - bw / 2;
-    const by = sy - (m.isBoss ? 92 : 66);
+    const by = sy - (m.isBoss ? 92 : m.isElite ? 74 : 66);
     c.fillStyle = '#09090b';
     c.fillRect(bx - 1, by - 1, bw + 2, 6);
     const ratio = clamp(m.hp / m.maxHp, 0, 1);
-    c.fillStyle = m.isBoss ? '#ef4444' : '#dc2626';
+    c.fillStyle = m.isBoss ? '#ef4444' : m.isElite ? '#f59e0b' : '#dc2626';
     c.fillRect(bx, by, Math.round(bw * ratio), 4);
   }
 }
@@ -1375,6 +1619,8 @@ function drawPlayer(c: CanvasRenderingContext2D): void {
 
 function drawPickup(c: CanvasRenderingContext2D, pk: RoamPickup): void {
   const [sx, sy] = w2s(pk.x, pk.y);
+  const horizonY = getHorizonY(R.h);
+  if (sx < -40 || sx > R.w + 40 || sy < horizonY + 12 || sy > R.h + 40) return;
   const py = sy - pk.z - Math.abs(Math.sin(pk.bob)) * 4;
   roCircle(c, sx, sy + 3, 6, 3, 'rgba(0,0,0,0.35)');
   const col =
@@ -1423,10 +1669,16 @@ function drawBossBanner(c: CanvasRenderingContext2D): void {
   c.fillRect(x + 8, y + 20, Math.round((w - 16) * pct), 8);
 }
 
+const frameDrawList: Array<{ y: number; fn: () => void }> = [];
+
 function render(): void {
   const c = R.ctx;
   if (!c) return;
   syncTerrain();
+
+  const inv = 1 / R.renderScale;
+  c.setTransform(inv, 0, 0, inv, 0, 0);
+  c.imageSmoothingEnabled = false;
 
   c.save();
   if (R.shakeT > 0) {
@@ -1438,45 +1690,65 @@ function render(): void {
   // Pass 1: Tilted ground runes, fissures, and aura circles (under actors & shadows)
   drawVfxGroundPass(c, R, w2s);
 
-  // Collect drawable entities for Y-depth sort
-  const drawList: Array<{ y: number; fn: () => void }> = [];
-  const themeColor = curTerr().theme;
+  const spotId = curSpotCfg().id;
+  const terrId = curTerr().id;
+  const pal = R.pal || buildPalette(spotId);
+  const horizonY = getHorizonY(R.h);
 
-  // Deterministic props around camera
-  const pcx = Math.floor(R.p.x / 220);
-  const pcy = Math.floor(R.p.y / 220);
-  for (let py = pcy - 2; py <= pcy + 2; py++) {
-    for (let px = pcx - 2; px <= pcx + 2; px++) {
-      const h = hash2(px, py, R.seed ^ 0x4b1d);
-      if ((h & 3) === 0) {
-        const wx = px * 220 + ((h >>> 4) % 140);
-        const wy = py * 220 + ((h >>> 12) % 140);
-        const kind = (h >>> 2) % 3;
-        drawList.push({ y: wy, fn: () => drawProp(c, wx, wy, kind, themeColor) });
+  // Compute visible prop cell bounds across full viewport
+  const halfW = R.w * 0.5 + 90;
+  const topWy = R.camY + (horizonY - R.h * 0.56) / TILT - 60;
+  const botWy = R.camY + (R.h - R.h * 0.56) / TILT + 110;
+  const minCx = Math.floor((R.camX - halfW) / PROP_CELL);
+  const maxCx = Math.floor((R.camX + halfW) / PROP_CELL);
+  const minCy = Math.floor(topWy / PROP_CELL);
+  const maxCy = Math.floor(botWy / PROP_CELL);
+
+  frameDrawList.length = 0;
+
+  // Ground scatter pass (pebbles, wildflowers, moss, rubble) & Y-sorted tall clusters
+  for (let py = minCy; py <= maxCy; py++) {
+    for (let px = minCx; px <= maxCx; px++) {
+      const cell = getPropCellItems(px, py, spotId, terrId, pal, R.seed);
+      for (let i = 0; i < cell.scatter.length; i++) {
+        const item = cell.scatter[i];
+        const [sx, sy] = w2s(item.wx, item.wy);
+        if (sx >= -30 && sx <= R.w + 30 && sy >= horizonY + 4 && sy <= R.h + 24) {
+          drawWorldPropItem(c, sx, sy, item);
+        }
+      }
+      for (let i = 0; i < cell.tall.length; i++) {
+        const item = cell.tall[i];
+        const [sx, sy] = w2s(item.wx, item.wy);
+        if (sx >= -90 && sx <= R.w + 90 && sy >= horizonY + 8 && sy <= R.h + 110) {
+          frameDrawList.push({ y: item.wy, fn: () => drawWorldPropItem(c, sx, sy, item) });
+        }
       }
     }
   }
 
   for (const pk of R.pickups) {
-    drawList.push({ y: pk.y, fn: () => drawPickup(c, pk) });
+    frameDrawList.push({ y: pk.y, fn: () => drawPickup(c, pk) });
   }
 
-  for (const m of liveMobs()) {
-    drawList.push({ y: m.y, fn: () => drawEnemy(c, m) });
+  const mobs = liveMobs();
+  for (let i = 0; i < mobs.length; i++) {
+    const m = mobs[i];
+    frameDrawList.push({ y: m.y, fn: () => drawEnemy(c, m) });
   }
   for (const g of R.cells.values()) {
     for (const m of g.mobs) {
       if (m.state === 'dead' && m.deadT > 0) {
-        drawList.push({ y: m.y, fn: () => drawEnemy(c, m) });
+        frameDrawList.push({ y: m.y, fn: () => drawEnemy(c, m) });
       }
     }
   }
 
-  drawList.push({ y: R.p.y, fn: () => drawPlayer(c) });
-  collectVfxActorDrawables(c, R, w2s, drawList);
+  frameDrawList.push({ y: R.p.y, fn: () => drawPlayer(c) });
+  collectVfxActorDrawables(c, R, w2s, frameDrawList);
 
-  drawList.sort((a, b) => a.y - b.y);
-  for (const item of drawList) item.fn();
+  frameDrawList.sort((a, b) => a.y - b.y);
+  for (let i = 0; i < frameDrawList.length; i++) frameDrawList[i].fn();
 
   // Boss portal intro ring
   if (R.boss && R.boss.riftT > 0) {
@@ -1488,10 +1760,43 @@ function render(): void {
     const [px, py] = w2s(pr.x, pr.y);
     const sx = Math.round(px * 0.5) * 2;
     const sy = Math.round(py * 0.5) * 2;
-    c.fillStyle = pr.color;
-    c.fillRect(sx - 4, sy - 4, 8, 8);
-    c.fillStyle = '#fef2f2';
-    c.fillRect(sx - 2, sy - 2, 4, 4);
+    if (pr.kind === 'arrow' || pr.kind === 'bolt') {
+      const ang = Math.atan2(pr.vy * TILT, pr.vx);
+      c.save();
+      c.translate(sx, sy);
+      c.rotate(ang);
+      c.fillStyle = '#78350f';
+      c.fillRect(-8, -1, 14, 2);
+      c.fillStyle = '#e2e8f0';
+      c.fillRect(4, -2, 5, 4);
+      c.fillStyle = pr.color || '#fbbf24';
+      c.fillRect(-9, -2, 3, 4);
+      c.restore();
+    } else if (pr.kind === 'bullet') {
+      const ang = Math.atan2(pr.vy * TILT, pr.vx);
+      c.save();
+      c.translate(sx, sy);
+      c.rotate(ang);
+      c.fillStyle = '#fbbf24';
+      c.fillRect(-7, -2, 12, 4);
+      c.fillStyle = '#ffffff';
+      c.fillRect(1, -1, 5, 2);
+      c.restore();
+    } else if (pr.kind === 'cannon') {
+      c.fillStyle = '#09090b';
+      c.fillRect(sx - 6, sy - 6, 12, 12);
+      c.fillStyle = '#475569';
+      c.fillRect(sx - 4, sy - 4, 8, 8);
+      c.fillStyle = '#fb923c';
+      c.fillRect(sx - 2, sy - 6, 4, 3);
+      c.fillStyle = '#fde047';
+      c.fillRect(sx - 1, sy - 5, 2, 2);
+    } else {
+      c.fillStyle = pr.color;
+      c.fillRect(sx - 4, sy - 4, 8, 8);
+      c.fillStyle = '#fef2f2';
+      c.fillRect(sx - 2, sy - 2, 4, 4);
+    }
   }
 
   // Pass 4 & 5: Aerial trails, beams, lightning forks, slashes & pixel core bursts
@@ -1559,9 +1864,15 @@ function resizeCanvas(): void {
   const rect = cvs.parentElement.getBoundingClientRect();
   R.w = Math.max(320, Math.round(rect.width));
   R.h = Math.max(220, Math.round(rect.height));
-  cvs.width = R.w;
-  cvs.height = R.h;
+  const desired = R.w >= 1100 ? 1.5 : R.w >= 700 ? 1.25 : 1;
+  const scale = Math.max(1, Math.min(desired, R.w / 320, R.h / 220));
+  R.renderScale = scale;
+  cvs.width = Math.round(R.w / scale);
+  cvs.height = Math.round(R.h / scale);
   if (R.ctx) R.ctx.imageSmoothingEnabled = false;
+  R.camY = clampCamY(R.camY);
+  const [minY, maxY] = getPlayableYBounds();
+  R.p.y = clamp(R.p.y, minY, maxY);
 }
 
 let roamInitialized = false;
@@ -1570,6 +1881,9 @@ export const ROAM = {
   init(): void {
     sizeStage();
     resizeCanvas();
+    R.camY = clampCamY(0);
+    const [minY, maxY] = getPlayableYBounds();
+    R.p.y = clamp(R.p.y, minY, maxY);
     syncTerrain();
     updateCells();
 
@@ -1616,13 +1930,18 @@ export const ROAM = {
     bankPickups();
     resetBiomeWeather();
     resetTerrainChunks();
+    resetBiomeProps();
     R.cells.clear();
+    markLiveMobsDirty();
     R.projectiles = [];
     R.vfxs = [];
     R.particles = [];
     R.dmgs = [];
     R.p.targetId = null;
     R.p.wp = null;
+    R.camY = clampCamY(0);
+    const [minY, maxY] = getPlayableYBounds();
+    R.p.y = clamp(0, minY, maxY);
     R.spotId = null;
     if (R.boss) {
       R.boss = null;
@@ -1636,13 +1955,14 @@ export const ROAM = {
     R.time += dt;
     syncTerrain();
     updateCells();
+    markLiveMobsDirty();
     stepPlayer(dt);
     stepMobs(dt);
     stepPickups(dt);
     stepEffects(dt);
     const camLerp = Math.min(1, dt * 6);
     R.camX += (R.p.x - R.camX) * camLerp;
-    R.camY += (R.p.y - R.camY) * camLerp;
+    R.camY = clampCamY(R.camY + (R.p.y - R.camY) * camLerp);
   },
 
   render,
