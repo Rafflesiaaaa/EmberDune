@@ -1,0 +1,1692 @@
+import { EmberEvents } from '../core/events';
+import {
+  AUTOBOSS_KEY,
+  SPOT_BOSS_KILLS,
+  clamp,
+  formatNum,
+  hash2,
+  hashStr,
+} from '../core/utils';
+import { CLASSES_CONFIG } from '../data/classes';
+import { GEAR_CATALOG } from '../data/gear';
+import { saveGame } from '../state/persistence';
+import {
+  calculatePlayerStats,
+  createGearInstance,
+  curSpotCfg,
+  curTerr,
+  gameState,
+  runtime,
+  spotBossReady,
+  territoryBossUnlocked,
+} from '../state/store';
+import type {
+  ClassId,
+  RoamBossState,
+  RoamDmg,
+  RoamEnemy,
+  RoamGroup,
+  RoamPickup,
+  RoamPlayer,
+  RoamProj,
+  RoamVfx,
+  VfxCastContext,
+  VfxCastTarget,
+  VfxParticle,
+} from '../types/game';
+import {
+  grantPlayerExp,
+  grantSkillExp,
+  handleEnemyDefeated,
+  registerCombatWorldBridge,
+  registerKills,
+} from './combat';
+import {
+  EmberTH,
+  PX,
+  drawStickmanCharacter,
+  resolveHeroAtkDur,
+  resolveHeroPose,
+} from './pixelArt';
+import {
+  drawBiomeProp,
+  drawBiomeWeather,
+  drawOrganicTerrain,
+  drawRoamBackdrop,
+  getHorizonY,
+  resetBiomeWeather,
+  resetTerrainChunks,
+  stepBiomeWeather,
+} from './biomeArt';
+import {
+  collectVfxActorDrawables,
+  drawVfxAerialPass,
+  drawVfxGroundPass,
+  spawnRichVfx,
+  stepVfxPool,
+} from './vfx';
+
+const TILT = 0.62;
+const CELL = 520;
+const RANGE_LOAD = 2;
+const RANGE_UNLOAD = 3;
+const SPEED = 150;
+const MELEE = 78;
+const RANGED: Partial<Record<ClassId, number>> = { wizard: 190, archer: 190 };
+const AWARE = 200;
+const LEASH = 260;
+const MAG = 170;
+const VAC = 3.5;
+const CAP = 150;
+
+interface RoamState {
+  cvs: HTMLCanvasElement | null;
+  ctx: CanvasRenderingContext2D | null;
+  w: number;
+  h: number;
+  camX: number;
+  camY: number;
+  time: number;
+  spotId: string | null;
+  seed: number;
+  pal: string[] | null;
+  cells: Map<string, RoamGroup>;
+  pickups: RoamPickup[];
+  vfxs: RoamVfx[];
+  particles: VfxParticle[];
+  dmgs: RoamDmg[];
+  projectiles: RoamProj[];
+  nextId: number;
+  deadT: number;
+  invT: number;
+  dustT: number;
+  dbg: boolean;
+  shakeT: number;
+  shakeMag: number;
+  boss: RoamBossState | null;
+  bossDeaths: number;
+  autoBoss: boolean;
+  autoBossCool: number;
+  p: RoamPlayer;
+  bag: {
+    silver: number;
+    trash: number;
+    trashVal: number;
+    bsW: number;
+    bsA: number;
+    mem: number;
+    gear: number;
+    t: number;
+  };
+}
+
+let autoBossPref = true;
+try {
+  autoBossPref = localStorage.getItem(AUTOBOSS_KEY) !== '0';
+} catch {
+  autoBossPref = true;
+}
+
+const R: RoamState = {
+  cvs: null,
+  ctx: null,
+  w: 800,
+  h: 450,
+  camX: 0,
+  camY: 0,
+  time: 0,
+  spotId: null,
+  seed: 0,
+  pal: null,
+  cells: new Map(),
+  pickups: [],
+  vfxs: [],
+  particles: [],
+  dmgs: [],
+  projectiles: [],
+  nextId: 1,
+  deadT: 0,
+  invT: 0,
+  dustT: 0,
+  dbg: false,
+  shakeT: 0,
+  shakeMag: 0,
+  boss: null,
+  bossDeaths: 0,
+  autoBoss: autoBossPref,
+  autoBossCool: 0,
+  p: {
+    x: 0,
+    y: 0,
+    vx: 0,
+    vy: 0,
+    moveSpeed: 0,
+    face: 1,
+    state: 'wander',
+    targetId: null,
+    pickTarget: null,
+    wp: null,
+    wait: 0,
+    phase: 0,
+    atkCd: 0,
+    atkT: 0,
+    atkDur: 0.28,
+    poseKind: 'idle',
+    dodgeT: 0,
+    recoilT: 0,
+    hitFlash: 0,
+    afterimages: [],
+    stepPrev: 0,
+  },
+  bag: {
+    silver: 0,
+    trash: 0,
+    trashVal: 0,
+    bsW: 0,
+    bsA: 0,
+    mem: 0,
+    gear: 0,
+    t: 0,
+  },
+};
+
+function clsRange(): number {
+  return RANGED[gameState.classId] || MELEE;
+}
+
+function w2s(wx: number, wy: number): [number, number] {
+  return [
+    Math.round(R.w * 0.5 + (wx - R.camX)),
+    Math.round(R.h * 0.56 + (wy - R.camY) * TILT),
+  ];
+}
+
+function dist2(ax: number, ay: number, bx: number, by: number): number {
+  const dx = ax - bx;
+  const dy = ay - by;
+  return dx * dx + dy * dy;
+}
+
+function hexMix(a: string, b: string, t: number): string {
+  const pa = parseInt(a.slice(1), 16);
+  const pb = parseInt(b.slice(1), 16);
+  const r = Math.round(((pa >> 16) & 255) * (1 - t) + ((pb >> 16) & 255) * t);
+  const g = Math.round(((pa >> 8) & 255) * (1 - t) + ((pb >> 8) & 255) * t);
+  const bl = Math.round((pa & 255) * (1 - t) + (pb & 255) * t);
+  return `rgb(${r},${g},${bl})`;
+}
+
+function roCircle(
+  c: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  rx: number,
+  ry: number,
+  fill: string | null,
+  stroke?: string | null,
+  lw = 2,
+): void {
+  c.save();
+  c.translate(x, y);
+  c.scale(1, ry / Math.max(1, rx));
+  c.beginPath();
+  c.arc(0, 0, Math.max(1, rx), 0, Math.PI * 2);
+  if (fill) {
+    c.fillStyle = fill;
+    c.fill();
+  }
+  if (stroke) {
+    c.strokeStyle = stroke;
+    c.lineWidth = lw;
+    c.stroke();
+  }
+  c.restore();
+}
+
+function addFloat(wx: number, wy: number, text: string, color: string, size = 13): void {
+  R.dmgs.push({
+    x: wx + (Math.random() - 0.5) * 20,
+    y: wy - 36,
+    vy: -44,
+    text,
+    color,
+    size,
+    t: 0,
+    dur: 0.9,
+  });
+}
+
+function addVfx(type: string, x: number, y: number, color: string, dir = 1, dur = 0.48): void {
+  const cls = CLASSES_CONFIG[gameState.classId];
+  spawnRichVfx(
+    R,
+    type,
+    color,
+    {
+      playerX: R.p.x,
+      playerY: R.p.y,
+      playerFace: R.p.face,
+      classId: gameState.classId,
+      accentHex: cls.accentHex,
+    },
+    x,
+    y,
+    dir || R.p.face || 1,
+    dur,
+  );
+}
+
+function triggerSkillVfx(typeOrCtx: string | VfxCastContext, color?: string): void {
+  const cls = CLASSES_CONFIG[gameState.classId];
+  if (typeof typeOrCtx !== 'string') {
+    const pose = resolveHeroPose(gameState.classId, typeOrCtx.skillId, typeOrCtx.type);
+    const dur = resolveHeroAtkDur(pose, typeOrCtx.twistKind);
+    R.p.poseKind = pose;
+    R.p.atkDur = dur;
+    R.p.atkT = dur;
+
+    if (
+      pose === 'beast_lunge' ||
+      pose === 'vanish_drop' ||
+      pose === 'evasive_fan' ||
+      pose === 'iaijutsu_draw' ||
+      pose === 'whirlwind' ||
+      pose === 'uppercut_kick'
+    ) {
+      R.p.afterimages.push({
+        x: R.p.x - R.p.face * 10,
+        y: R.p.y,
+        face: R.p.face,
+        a: 0.65,
+        phase: R.p.phase,
+        color: cls.accentHex,
+        poseKind: pose,
+        atkProgress: 0.35,
+      });
+    }
+  }
+  spawnRichVfx(R, typeOrCtx, color, {
+    playerX: R.p.x,
+    playerY: R.p.y,
+    playerFace: R.p.face,
+    classId: gameState.classId,
+    accentHex: cls.accentHex,
+  });
+}
+
+function findMobById(id: string | null): RoamEnemy | null {
+  if (!id) return null;
+  if (R.boss && R.boss.mob && R.boss.mob.id === id) return R.boss.mob;
+  for (const g of R.cells.values()) {
+    for (const m of g.mobs) {
+      if (m.id === id) return m;
+    }
+  }
+  return null;
+}
+
+function liveMobs(): RoamEnemy[] {
+  const out: RoamEnemy[] = [];
+  if (R.boss && R.boss.mob && R.boss.mob.state !== 'dead' && R.boss.introT <= 0) {
+    out.push(R.boss.mob);
+  }
+  for (const g of R.cells.values()) {
+    for (const m of g.mobs) {
+      if (m.state !== 'dead') out.push(m);
+    }
+  }
+  return out;
+}
+
+function mulberry32(a: number): () => number {
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function buildPalette(spotId: string): string[] {
+  const theme = EmberTH[spotId] || EmberTH[curTerr().id] || EmberTH.balenos;
+  const g0 = theme.gA;
+  const g1 = theme.gB || g0;
+  return [
+    hexMix(g0, '#000000', 0.24),
+    hexMix(g0, '#000000', 0.1),
+    g0,
+    hexMix(g0, g1, 0.5),
+    g1,
+    hexMix(g1, '#fff3c8', 0.14),
+  ];
+}
+
+function syncTerrain(): void {
+  const sp = curSpotCfg();
+  if (R.spotId === sp.id) return;
+  R.spotId = sp.id;
+  R.seed = hashStr(sp.id);
+  R.pal = buildPalette(sp.id);
+}
+
+function spawnGroup(cx: number, cy: number): RoamGroup {
+  const sp = curSpotCfg();
+  const cellHash = (hash2(cx, cy, R.seed) * 4294967296) >>> 0;
+  const rr = mulberry32(cellHash);
+  const gid = Math.floor(hash2(cx, cy, 9) * 1e9);
+  const gx = (cx + 0.22 + rr() * 0.56) * CELL;
+  const gy = (cy + 0.22 + rr() * 0.56) * CELL;
+  const count = 5;
+  const eliteIdx = rr() < 0.28 ? (rr() * count) | 0 : -1;
+  const mobs: RoamEnemy[] = [];
+
+  for (let i = 0; i < count; i++) {
+    const a = (i / count) * 6.28 + rr() * 0.6;
+    const d = 35 + rr() * 75;
+    const isElite = i === eliteIdx;
+    const isRanged = !isElite && rr() < 0.3;
+    const scale = isElite ? 1.25 : 0.92 + rr() * 0.16;
+    const hp = Math.round(sp.hp * (isElite ? 1.9 : 0.85 + rr() * 0.3));
+    const nm = (isElite ? 'Elite ' : '') + sp.mobNames[(i + ((rr() * 3) | 0)) % sp.mobNames.length];
+    const spdMult = 0.8 + rr() * 0.3;
+
+    mobs.push({
+      id: 'm' + R.nextId++,
+      gid,
+      name: nm,
+      isBoss: false,
+      maxHp: hp,
+      hp,
+      ap: Math.round(sp.ap * (isElite ? 1.3 : 1)),
+      dp: sp.dp,
+      eva: sp.eva,
+      acc: sp.acc,
+      scale,
+      color: curTerr().theme,
+      x: gx + Math.cos(a) * d,
+      y: gy + Math.sin(a) * d,
+      homeX: gx,
+      homeY: gy,
+      vx: 0,
+      vy: 0,
+      face: rr() < 0.5 ? -1 : 1,
+      state: 'idle',
+      deadT: 0,
+      phase: rr() * 6.28,
+      animPhase: rr() * 6.28,
+      atkT: 0,
+      attackTimer: 0,
+      attackInterval: (isRanged ? 1.9 : 1.55) * spdMult,
+      atkCd: 0.4 + rr() * 0.8,
+      atkInt: (isRanged ? 1.9 : 1.55) * spdMult,
+      windup: 0,
+      tele: 0,
+      hitFlash: 0,
+      variant: i % 3,
+      bsv: isRanged ? 0 : undefined,
+      dpShred: 0,
+      dpShredTimer: 0,
+    });
+  }
+
+  return { id: gid, x: gx, y: gy, r: 120, mobs, respawn: 0 };
+}
+
+function updateCells(): void {
+  const pcx = Math.floor(R.p.x / CELL);
+  const pcy = Math.floor(R.p.y / CELL);
+  for (let dy = -RANGE_LOAD; dy <= RANGE_LOAD; dy++) {
+    for (let dx = -RANGE_LOAD; dx <= RANGE_LOAD; dx++) {
+      const key = `${pcx + dx},${pcy + dy}`;
+      if (!R.cells.has(key)) {
+        R.cells.set(key, spawnGroup(pcx + dx, pcy + dy));
+      }
+    }
+  }
+  for (const [key] of R.cells) {
+    const [cx, cy] = key.split(',').map(Number);
+    if (Math.abs(cx - pcx) > RANGE_UNLOAD || Math.abs(cy - pcy) > RANGE_UNLOAD) {
+      R.cells.delete(key);
+    }
+  }
+}
+
+function dropItem(wx: number, wy: number, kind: RoamPickup['kind'], amount: number, tplId?: string): void {
+  if (R.pickups.length >= CAP) {
+    const oldest = R.pickups.shift();
+    if (oldest) collectItem(oldest);
+  }
+  const a = Math.random() * 6.28;
+  const sp = 55 + Math.random() * 70;
+  R.pickups.push({
+    id: R.nextId++,
+    x: wx,
+    y: wy,
+    vx: Math.cos(a) * sp,
+    vy: Math.sin(a) * sp,
+    z: 8,
+    vz: 110 + Math.random() * 40,
+    age: 0,
+    kind,
+    amount,
+    tplId,
+    magnet: 0,
+    bob: Math.random() * 6.28,
+    done: false,
+  });
+}
+
+function dropFrom(m: RoamEnemy): void {
+  const sp = curSpotCfg();
+  const em = m.scale > 1.05 ? 1.8 : 1;
+  const sil = Math.round(sp.silver * em * (0.9 + Math.random() * 0.25));
+  dropItem(m.x, m.y, 'silver', sil);
+  dropItem(m.x, m.y, 'trash', Math.round(sp.trashVal * em));
+  if (Math.random() < 0.08 * em) dropItem(m.x, m.y, 'bsW', 1);
+  if (Math.random() < 0.08 * em) dropItem(m.x, m.y, 'bsA', 1);
+  if (Math.random() < 0.025 * em) dropItem(m.x, m.y, 'mem', 1);
+  if (Math.random() < 0.012 * em && sp.drops.length) {
+    const tid = sp.drops[(Math.random() * sp.drops.length) | 0];
+    if (GEAR_CATALOG[tid]) dropItem(m.x, m.y, 'gear', 1, tid);
+  }
+}
+
+function collectItem(pk: RoamPickup): void {
+  if (pk.done) return;
+  pk.done = true;
+
+  if (pk.kind === 'silver') {
+    gameState.currencies.silver += pk.amount;
+    R.bag.silver += pk.amount;
+  } else if (pk.kind === 'trash') {
+    if (gameState.autoSellTrash) {
+      gameState.currencies.silver += pk.amount;
+      R.bag.silver += pk.amount;
+    } else {
+      gameState.trashLoot.count += 1;
+      gameState.trashLoot.value += pk.amount;
+      R.bag.trash += 1;
+      R.bag.trashVal += pk.amount;
+    }
+  } else if (pk.kind === 'bsW') {
+    gameState.currencies.blackStoneWeapon += pk.amount;
+    R.bag.bsW += pk.amount;
+  } else if (pk.kind === 'bsA') {
+    gameState.currencies.blackStoneArmor += pk.amount;
+    R.bag.bsA += pk.amount;
+  } else if (pk.kind === 'mem') {
+    gameState.currencies.memoryFragments += pk.amount;
+    R.bag.mem += pk.amount;
+  } else if (pk.kind === 'gear' && pk.tplId && GEAR_CATALOG[pk.tplId]) {
+    if (gameState.inventory.length < 60) {
+      gameState.inventory.push(createGearInstance(pk.tplId, 0));
+      R.bag.gear += 1;
+      const gName = GEAR_CATALOG[pk.tplId].name;
+      addFloat(R.p.x, R.p.y - 24, gName, '#fcd34d', 13);
+      EmberEvents.emit('log:added', { message: `Picked up ${gName}`, category: 'loot' });
+    } else {
+      const sv = GEAR_CATALOG[pk.tplId].sell || 500;
+      gameState.currencies.silver += sv;
+      R.bag.silver += sv;
+    }
+  }
+}
+
+function flushBag(): void {
+  const b = R.bag;
+  const parts: string[] = [];
+  if (b.silver > 0) parts.push('+' + formatNum(b.silver) + 'S');
+  if (b.trash > 0) parts.push('+' + b.trash + ' Trash');
+  if (b.bsW > 0) parts.push('+' + b.bsW + ' W.Stone');
+  if (b.bsA > 0) parts.push('+' + b.bsA + ' A.Stone');
+  if (b.mem > 0) parts.push('+' + b.mem + ' Mem');
+  if (parts.length) addFloat(R.p.x, R.p.y - 16, parts.join('  '), '#fde68a', 12);
+  b.silver = 0;
+  b.trash = 0;
+  b.trashVal = 0;
+  b.bsW = 0;
+  b.bsA = 0;
+  b.mem = 0;
+  b.gear = 0;
+  b.t = 0;
+}
+
+function bankPickups(): void {
+  while (R.pickups.length) {
+    const pk = R.pickups.pop();
+    if (pk) collectItem(pk);
+  }
+  flushBag();
+}
+
+function onPlayerKilled(mob: RoamEnemy): void {
+  R.deadT = 2.5;
+  R.p.state = 'dead';
+  R.p.targetId = null;
+  R.p.wp = null;
+  R.p.vx = 0;
+  R.p.vy = 0;
+  runtime.playerHp = 0;
+  addFloat(R.p.x, R.p.y - 18, "Elion's Tear...", '#f87171', 15);
+  EmberEvents.emit('log:added', {
+    message: `Defeated by ${mob.name}! Reviving shortly...`,
+    category: 'combat',
+  });
+  if (R.boss) {
+    R.bossDeaths += 1;
+    if (R.bossDeaths >= 2) {
+      EmberEvents.emit('toast:shown', {
+        message: `${R.boss.mob.name} overwhelmed you twice — Dark Rift collapsed!`,
+        type: 'error',
+      });
+      R.boss = null;
+      R.bossDeaths = 0;
+      runtime.isBossFight = false;
+      EmberEvents.emit('ui:refresh', undefined);
+    }
+  }
+}
+
+function hitPlayer(mob: RoamEnemy, dmgMult = 1): void {
+  if (R.deadT > 0 || R.invT > 0) return;
+  const pStats = calculatePlayerStats();
+  const evaDiff = Math.max(-0.2, Math.min(0.45, (pStats.eva - mob.acc) / 220));
+  const dodgeChance = clamp(0.06 + evaDiff, 0.03, 0.45);
+  if (Math.random() < dodgeChance) {
+    R.p.dodgeT = 0.25;
+    R.p.afterimages.push({
+      x: R.p.x - R.p.face * 12,
+      y: R.p.y,
+      face: R.p.face,
+      a: 0.72,
+      phase: R.p.phase,
+      color: '#38bdf8',
+      poseKind: R.p.poseKind,
+      atkProgress: R.p.atkT > 0 ? 1 - R.p.atkT / Math.max(0.01, R.p.atkDur) : 0,
+    });
+    addFloat(R.p.x, R.p.y - 12, 'EVADE', '#38bdf8', 11);
+    EmberEvents.emit('enemy:attack', { enemy: mob, damage: 0, dodged: true });
+    return;
+  }
+
+  const dpRed = 100 / (100 + pStats.dp * 1.15);
+  const raw = Math.max(2, mob.ap * dmgMult * dpRed * (0.9 + Math.random() * 0.2));
+  const dmg = Math.max(1, Math.round(raw));
+
+  runtime.playerHp = Math.max(0, runtime.playerHp - dmg);
+  R.p.hitFlash = 0.22;
+  R.p.recoilT = 0.22;
+  runtime.playerAnim.hitFlash = 0.22;
+  R.shakeT = 0.16;
+  R.shakeMag = Math.min(7, 2 + (mob.isBoss ? 3 : 0));
+  addFloat(R.p.x, R.p.y - 12, `-${dmg}`, '#f87171', 12);
+  EmberEvents.emit('enemy:attack', { enemy: mob, damage: dmg, dodged: false });
+
+  if (runtime.playerHp <= 0) onPlayerKilled(mob);
+}
+
+function dealDamage(
+  mult: number,
+  critRoll: number,
+  isAoe: boolean,
+  opts: {
+    useAap?: boolean;
+    dpShred?: number;
+    dpShredDur?: number;
+    vfxType?: string;
+  } = {},
+): { primary: RoamEnemy | null; targets: VfxCastTarget[]; hadCrit: boolean; kills: number } {
+  const pStats = calculatePlayerStats();
+  const baseAp = opts.useAap ? pStats.aap : pStats.ap;
+  const rngLim = clsRange() + 36;
+  const r2 = rngLim * rngLim;
+
+  const live = liveMobs();
+  const inRange = live
+    .filter((m) => dist2(R.p.x, R.p.y, m.x, m.y) <= r2)
+    .sort((a, b) => dist2(R.p.x, R.p.y, a.x, a.y) - dist2(R.p.x, R.p.y, b.x, b.y));
+
+  if (!inRange.length) return { primary: null, targets: [], hadCrit: false, kills: 0 };
+
+  let primary = inRange.find((m) => m.id === R.p.targetId) || inRange[0];
+  R.p.targetId = primary.id;
+  R.p.face = primary.x >= R.p.x ? 1 : -1;
+  R.p.poseKind = resolveHeroPose(gameState.classId, undefined, opts.vfxType);
+  R.p.atkDur = resolveHeroAtkDur(R.p.poseKind);
+  R.p.atkT = R.p.atkDur;
+  R.p.atkCd = 0.35;
+
+  const targets = isAoe ? inRange.slice(0, 6) : [primary];
+  const hitTargetCoords: VfxCastTarget[] = targets.map((m) => ({ x: m.x, y: m.y }));
+  let hadCrit = false;
+  let kills = 0;
+
+  for (const m of targets) {
+    if (opts.dpShred && opts.dpShredDur) {
+      m.dpShred = Math.max(m.dpShred || 0, opts.dpShred);
+      m.dpShredTimer = Math.max(m.dpShredTimer || 0, opts.dpShredDur);
+    }
+
+    const hitChance = clamp(0.86 + (pStats.acc - m.eva) / 260, 0.55, 0.99);
+    if (Math.random() > hitChance) {
+      addFloat(m.x, m.y - 10, 'MISS', '#9ca3af', 11);
+      continue;
+    }
+
+    const effDp = m.dp * (1 - (m.dpShred || 0));
+    const dpMit = 100 / (100 + effDp * 0.72);
+    const isCrit = Math.random() < critRoll;
+    if (isCrit) hadCrit = true;
+
+    const dmg = Math.max(
+      1,
+      Math.round(baseAp * mult * dpMit * (isCrit ? 1.75 : 1.0) * (0.92 + Math.random() * 0.16)),
+    );
+
+    m.hp -= dmg;
+    m.hitFlash = 0.14;
+    if (m.state === 'idle') m.state = 'aggro';
+
+    addFloat(m.x, m.y - 8, isCrit ? `${dmg}!` : `${dmg}`, isCrit ? '#fbbf24' : '#ffffff', isCrit ? 16 : 13);
+    addVfx('hit_spark', m.x, m.y, isCrit ? '#fbbf24' : '#f8fafc', R.p.face, 0.25);
+
+    if (m.isBoss && m.bars && m.barMax && m.hp > 0) {
+      const remBars = Math.ceil(m.hp / m.barMax);
+      if (remBars !== m.barNow) {
+        m.barNow = remBars;
+      }
+      if (m.hp < m.maxHp * 0.35 && !m.rage) {
+        m.rage = true;
+        addFloat(m.x, m.y - 42, 'ENRAGED!', '#ef4444', 15);
+      }
+    }
+
+    if (m.hp <= 0) {
+      kills += 1;
+      m.hp = 0;
+      m.state = 'dead';
+      m.deadT = m.isBoss ? 1.5 : 0.7;
+
+      if (m.isBoss) {
+        handleEnemyDefeated(m);
+        R.boss = null;
+        R.bossDeaths = 0;
+      } else {
+        const spot = curSpotCfg();
+        const em = m.scale > 1.05 ? 1.8 : 1;
+        registerKills(1);
+        gameState.stats.totalKills += 1;
+        const expDrop = Math.round(spot.exp * em);
+        grantPlayerExp(expDrop);
+        grantSkillExp(Math.round(expDrop * 0.85));
+        dropFrom(m);
+        EmberEvents.emit('enemy:defeated', {
+          enemy: m,
+          silver: Math.round(spot.silver * em),
+          exp: expDrop,
+          isBoss: false,
+        });
+      }
+    }
+  }
+
+  return { primary, targets: hitTargetCoords, hadCrit, kills };
+}
+
+function startBoss(kind: 'spot' | 'terr'): boolean {
+  if (R.boss) {
+    EmberEvents.emit('toast:shown', { message: 'A boss is already present!', type: 'info' });
+    return false;
+  }
+
+  const t = curTerr();
+  const s = curSpotCfg();
+
+  if (kind === 'spot') {
+    if (!spotBossReady()) {
+      EmberEvents.emit('toast:shown', {
+        message: `Kill ${SPOT_BOSS_KILLS} monsters at ${s.name} first (${gameState.spotKills[s.id] || 0}/${SPOT_BOSS_KILLS}).`,
+        type: 'info',
+      });
+      return false;
+    }
+    gameState.spotKills[s.id] = 0;
+  } else {
+    if (!territoryBossUnlocked(t.id)) {
+      EmberEvents.emit('toast:shown', {
+        message: `Clear all 3 Spot Bosses in ${t.name} first!`,
+        type: 'info',
+      });
+      return false;
+    }
+    t.spots.forEach((sp) => {
+      gameState.spotBossCleared[sp.id] = false;
+    });
+  }
+
+  const ang = (Math.random() - 0.5) * 1.4;
+  const dist = 190;
+  const bx = R.p.x + (R.p.face || 1) * Math.cos(ang) * dist;
+  const by = R.p.y + Math.sin(ang) * dist * 0.7;
+
+  const isSpot = kind === 'spot';
+  const cfg = isSpot ? s.sb : t.boss;
+  const bars = isSpot ? 1 : t.boss.bars || 2;
+  const hp = cfg.hp;
+
+  const mob: RoamEnemy = {
+    id: 'boss_' + R.nextId++,
+    gid: -1,
+    name: cfg.name,
+    isBoss: true,
+    isSpotBoss: isSpot,
+    maxHp: hp,
+    hp,
+    bars,
+    barNow: bars,
+    barMax: Math.ceil(hp / bars),
+    rage: false,
+    spotIdx: gameState.spotIndex,
+    tid: t.id,
+    ap: cfg.ap,
+    dp: cfg.dp,
+    eva: cfg.eva,
+    acc: cfg.acc,
+    scale: isSpot ? 1.55 : 1.9,
+    color: isSpot ? '#f97316' : '#ef4444',
+    x: bx,
+    y: by,
+    homeX: bx,
+    homeY: by,
+    vx: 0,
+    vy: 0,
+    face: bx >= R.p.x ? -1 : 1,
+    state: 'aggro',
+    deadT: 0,
+    phase: 0,
+    animPhase: 0,
+    atkT: 0,
+    attackTimer: 0,
+    attackInterval: isSpot ? 1.6 : 1.35,
+    atkCd: 1.4,
+    atkInt: isSpot ? 1.6 : 1.35,
+    windup: 0,
+    tele: 0,
+    hitFlash: 0,
+    variant: isSpot ? 1 : 2,
+    dpShred: 0,
+    dpShredTimer: 0,
+  };
+
+  R.boss = {
+    kind,
+    mob,
+    spotIdx: gameState.spotIndex,
+    tid: t.id,
+    riftT: 2.2,
+    introT: 1.2,
+  };
+  R.bossDeaths = 0;
+  runtime.isBossFight = true;
+
+  addVfx('awk_transform', bx, by, mob.color, 1, 0.9);
+  EmberEvents.emit('boss:spawned', {
+    boss: { name: mob.name },
+    territory: t,
+    spotBoss: isSpot,
+  });
+  EmberEvents.emit('toast:shown', {
+    message: `Dark Rift opened: ${mob.name}!`,
+    type: 'boss',
+  });
+  EmberEvents.emit('log:added', {
+    message: `Summoned ${isSpot ? 'Spot' : 'Territory'} Boss: ${mob.name}!`,
+    category: 'combat',
+  });
+  EmberEvents.emit('ui:refresh', undefined);
+  saveGame(true);
+  return true;
+}
+
+function stepPlayer(dt: number): void {
+  const p = R.p;
+  let animDt = dt;
+  if (runtime.playerAnim.hitStop > 0) {
+    runtime.playerAnim.hitStop = Math.max(0, runtime.playerAnim.hitStop - dt);
+    animDt = dt * 0.12;
+  }
+  p.phase += animDt * (p.moveSpeed > 8 ? 11 : 2.4);
+  if (p.atkT > 0) {
+    p.atkT = Math.max(0, p.atkT - animDt);
+    if (p.atkT <= 0) p.poseKind = 'idle';
+  }
+  if (p.atkCd > 0) p.atkCd = Math.max(0, p.atkCd - dt);
+  if (p.dodgeT > 0) p.dodgeT = Math.max(0, p.dodgeT - dt);
+  if (p.recoilT > 0) p.recoilT = Math.max(0, p.recoilT - dt);
+  if (p.hitFlash > 0) p.hitFlash = Math.max(0, p.hitFlash - dt);
+
+  for (let i = p.afterimages.length - 1; i >= 0; i--) {
+    p.afterimages[i].a -= dt * 3.5;
+    if (p.afterimages[i].a <= 0) p.afterimages.splice(i, 1);
+  }
+
+  if (R.deadT > 0) {
+    R.deadT = Math.max(0, R.deadT - dt);
+    if (R.deadT <= 0) {
+      const pStats = calculatePlayerStats();
+      runtime.playerHp = pStats.hp;
+      R.invT = 2.5;
+      p.state = 'wander';
+      for (const m of liveMobs()) {
+        const dx = m.x - p.x;
+        const dy = m.y - p.y;
+        const d = Math.hypot(dx, dy) || 1;
+        if (d < 140) {
+          m.x += (dx / d) * 110;
+          m.y += (dy / d) * 110;
+        }
+      }
+      addFloat(p.x, p.y - 24, 'Revived!', '#34d399', 14);
+      addVfx('heal_aura', p.x, p.y, '#34d399', 1, 0.7);
+    }
+    return;
+  }
+
+  if (R.invT > 0) R.invT = Math.max(0, R.invT - dt);
+
+  // Move priority: boss > pickups nearby > nearest enemy > wander
+  const live = liveMobs();
+  const range = clsRange();
+
+  let target = findMobById(p.targetId);
+  if (!target || target.state === 'dead') {
+    p.targetId = null;
+    target = null;
+  }
+
+  if (R.boss && R.boss.mob.state !== 'dead' && R.boss.introT <= 0) {
+    target = R.boss.mob;
+    p.targetId = target.id;
+  }
+
+  if (!target && live.length) {
+    let bestD = Infinity;
+    for (const m of live) {
+      const d = dist2(p.x, p.y, m.x, m.y);
+      if (d < bestD) {
+        bestD = d;
+        target = m;
+      }
+    }
+    if (target) p.targetId = target.id;
+  }
+
+  const nearPick = R.pickups.find((pk) => !pk.done && dist2(p.x, p.y, pk.x, pk.y) < 180 * 180);
+
+  let mx = 0;
+  let my = 0;
+
+  if (target) {
+    const d = Math.hypot(target.x - p.x, target.y - p.y);
+    if (d > range * 0.85) {
+      p.state = 'approach';
+      const ang = Math.atan2(target.y - p.y, target.x - p.x);
+      mx = Math.cos(ang);
+      my = Math.sin(ang);
+    } else {
+      p.state = 'fight';
+      p.face = target.x >= p.x ? 1 : -1;
+    }
+  } else if (nearPick) {
+    p.state = 'collect';
+    const ang = Math.atan2(nearPick.y - p.y, nearPick.x - p.x);
+    mx = Math.cos(ang);
+    my = Math.sin(ang);
+  } else {
+    p.state = 'wander';
+    if (!p.wp || dist2(p.x, p.y, p.wp.x, p.wp.y) < 400) {
+      if (p.wait > 0) {
+        p.wait -= dt;
+      } else {
+        const a = Math.random() * 6.28;
+        const d = 140 + Math.random() * 160;
+        p.wp = { x: p.x + Math.cos(a) * d, y: p.y + Math.sin(a) * d };
+        p.wait = 0.5 + Math.random() * 0.9;
+      }
+    }
+    if (p.wp && p.wait <= 0) {
+      const ang = Math.atan2(p.wp.y - p.y, p.wp.x - p.x);
+      mx = Math.cos(ang) * 0.72;
+      my = Math.sin(ang) * 0.72;
+    }
+  }
+
+  const pStats = calculatePlayerStats();
+  const spd = SPEED * (1 + pStats.spd * 0.35);
+  p.vx = mx * spd;
+  p.vy = my * spd;
+  p.moveSpeed = Math.hypot(p.vx, p.vy);
+  p.x += p.vx * dt;
+  p.y += p.vy * dt;
+
+  if (Math.abs(p.vx) > 6) p.face = p.vx >= 0 ? 1 : -1;
+
+  // Footstep dust
+  if (p.moveSpeed > 30) {
+    R.dustT += dt;
+    if (R.dustT >= 0.22) {
+      R.dustT = 0;
+      addVfx('hit_spark', p.x - p.face * 6, p.y + 4, '#a8a29e', p.face, 0.25);
+    }
+    if (runtime.playerAnim.echoTimer > 0 && Math.random() < 0.35) {
+      p.afterimages.push({
+        x: p.x,
+        y: p.y,
+        face: p.face,
+        a: 0.65,
+        phase: p.phase,
+        color: '#f59e0b',
+        poseKind: p.poseKind,
+        atkProgress: p.atkT > 0 ? 1 - p.atkT / Math.max(0.01, p.atkDur) : 0,
+      });
+    }
+  }
+}
+
+function stepMobs(dt: number): void {
+  const p = R.p;
+  const mobs = liveMobs();
+
+  for (const g of R.cells.values()) {
+    let alive = 0;
+    for (const m of g.mobs) {
+      if (m.state !== 'dead') alive += 1;
+      else {
+        m.deadT -= dt;
+      }
+    }
+    if (alive === 0) {
+      g.respawn += dt;
+      if (g.respawn >= 4.2) {
+        g.respawn = 0;
+        const fresh = spawnGroup(Math.floor(g.x / CELL), Math.floor(g.y / CELL));
+        g.mobs = fresh.mobs;
+      }
+    }
+  }
+
+  for (const m of mobs) {
+    m.phase += dt * 5;
+    if (m.hitFlash > 0) m.hitFlash = Math.max(0, m.hitFlash - dt);
+    if (m.atkT > 0) m.atkT = Math.max(0, m.atkT - dt);
+    if (m.dpShredTimer && m.dpShredTimer > 0) {
+      m.dpShredTimer = Math.max(0, m.dpShredTimer - dt);
+      if (m.dpShredTimer <= 0) m.dpShred = 0;
+    }
+
+    const dP = Math.hypot(p.x - m.x, p.y - m.y);
+    const dHome = Math.hypot(m.x - m.homeX, m.y - m.homeY);
+
+    if (m.isBoss) {
+      m.state = dP <= 95 ? 'attack' : 'aggro';
+    } else if (m.state === 'idle' && dP < AWARE && R.deadT <= 0) {
+      m.state = 'aggro';
+    } else if (!m.isBoss && dHome > LEASH) {
+      m.state = 'idle';
+    }
+
+    if (m.state === 'idle') {
+      if (dHome > 18) {
+        const ang = Math.atan2(m.homeY - m.y, m.homeX - m.x);
+        m.x += Math.cos(ang) * 42 * dt;
+        m.y += Math.sin(ang) * 42 * dt;
+        m.face = m.homeX >= m.x ? 1 : -1;
+      }
+      continue;
+    }
+
+    const wantRange = m.isBoss ? 86 : m.bsv === 0 ? 155 : 54;
+    if (dP > wantRange && R.deadT <= 0) {
+      const ang = Math.atan2(p.y - m.y, p.x - m.x);
+      const mSpd = m.isBoss ? (m.rage ? 128 : 104) : 84;
+      m.x += Math.cos(ang) * mSpd * dt;
+      m.y += Math.sin(ang) * mSpd * dt;
+      m.face = p.x >= m.x ? 1 : -1;
+    } else if (R.deadT <= 0) {
+      m.face = p.x >= m.x ? 1 : -1;
+      if (m.tele > 0) {
+        m.tele -= dt;
+        if (m.tele <= 0) {
+          m.atkT = 0.25;
+          if (m.isBoss) {
+            const mult = m.rage ? 1.55 : 1.28;
+            if (dP < 125) hitPlayer(m, mult);
+            addVfx(m.rage ? 'grave_lava' : 'slam', m.x, m.y, m.color, m.face, 0.55);
+          } else if (m.bsv === 0) {
+            const a = Math.atan2(p.y - m.y, p.x - m.x);
+            R.projectiles.push({
+              x: m.x,
+              y: m.y - 12,
+              vx: Math.cos(a) * 240,
+              vy: Math.sin(a) * 240,
+              dmg: m.ap,
+              color: m.color,
+              t: 0,
+              dur: 1.1,
+              r: 5,
+              fromBoss: false,
+            });
+          } else {
+            hitPlayer(m, 1);
+          }
+          m.atkCd = m.atkInt / (m.rage ? 1.25 : 1);
+        }
+      } else {
+        m.atkCd -= dt;
+        if (m.atkCd <= 0) {
+          m.tele = m.isBoss ? 0.55 : 0.28;
+        }
+      }
+    }
+  }
+}
+
+function stepPickups(dt: number): void {
+  const p = R.p;
+  for (let i = R.pickups.length - 1; i >= 0; i--) {
+    const pk = R.pickups[i];
+    pk.age += dt;
+    pk.bob += dt * 4;
+    if (pk.z > 0 || pk.vz > 0) {
+      pk.x += pk.vx * dt;
+      pk.y += pk.vy * dt;
+      pk.vz -= 420 * dt;
+      pk.z += pk.vz * dt;
+      if (pk.z <= 0) {
+        pk.z = 0;
+        pk.vz = 0;
+        pk.vx = 0;
+        pk.vy = 0;
+      }
+    }
+
+    const d = Math.hypot(p.x - pk.x, p.y - pk.y);
+    if (pk.age > 0.35 && (d < MAG || pk.magnet > 0)) {
+      pk.magnet = Math.min(1, pk.magnet + dt * VAC);
+      const ang = Math.atan2(p.y - pk.y, p.x - pk.x);
+      const spd = 220 + pk.magnet * 260;
+      pk.x += Math.cos(ang) * spd * dt;
+      pk.y += Math.sin(ang) * spd * dt;
+    }
+
+    if (d < 22 || pk.age > 24) {
+      collectItem(pk);
+      R.pickups.splice(i, 1);
+    }
+  }
+
+  R.bag.t += dt;
+  if (R.bag.t >= 0.55) flushBag();
+}
+
+function stepEffects(dt: number): void {
+  stepVfxPool(R, dt);
+  stepBiomeWeather(dt, R.w, R.h, curSpotCfg().id, curTerr().id);
+  if (runtime.screenShake > 0) {
+    R.shakeT = Math.max(R.shakeT, Math.min(0.16, runtime.screenShake * 0.4));
+    R.shakeMag = Math.max(R.shakeMag, Math.min(4.2, runtime.screenShake * 9));
+    runtime.screenShake = Math.max(0, runtime.screenShake - dt * 2.5);
+  }
+  for (let i = R.dmgs.length - 1; i >= 0; i--) {
+    const d = R.dmgs[i];
+    d.t += dt;
+    d.y += d.vy * dt;
+    d.vy *= 0.94;
+    if (d.t >= d.dur) R.dmgs.splice(i, 1);
+  }
+  for (let i = R.projectiles.length - 1; i >= 0; i--) {
+    const pr = R.projectiles[i];
+    pr.t += dt;
+    pr.x += pr.vx * dt;
+    pr.y += pr.vy * dt;
+    if (pr.dmg > 0 && dist2(pr.x, pr.y, R.p.x, R.p.y - 10) < 22 * 22) {
+      const dummy: RoamEnemy = {
+        id: 'proj',
+        gid: -1,
+        name: 'Enemy Bolt',
+        isBoss: false,
+        maxHp: 1,
+        hp: 1,
+        ap: pr.dmg,
+        dp: 0,
+        eva: 0,
+        acc: 80,
+        x: pr.x,
+        y: pr.y,
+        attackTimer: 0,
+        attackInterval: 1,
+        hitFlash: 0,
+        animPhase: 0,
+        scale: 1,
+        color: pr.color,
+        homeX: pr.x,
+        homeY: pr.y,
+        vx: 0,
+        vy: 0,
+        face: 1,
+        state: 'idle',
+        deadT: 0,
+        phase: 0,
+        atkT: 0,
+        atkCd: 0,
+        atkInt: 1,
+        windup: 0,
+        tele: 0,
+        variant: 0,
+      };
+      hitPlayer(dummy, 1);
+      R.projectiles.splice(i, 1);
+      continue;
+    }
+    if (pr.t >= pr.dur) R.projectiles.splice(i, 1);
+  }
+
+  if (R.shakeT > 0) R.shakeT = Math.max(0, R.shakeT - dt);
+
+  if (R.boss) {
+    if (R.boss.riftT > 0) R.boss.riftT = Math.max(0, R.boss.riftT - dt);
+    if (R.boss.introT > 0) R.boss.introT = Math.max(0, R.boss.introT - dt);
+  }
+
+  // Auto-Spot-Boss check
+  if (R.autoBoss && !R.boss && R.deadT <= 0) {
+    R.autoBossCool -= dt;
+    if (R.autoBossCool <= 0) {
+      R.autoBossCool = 1.5;
+      if (spotBossReady()) {
+        startBoss('spot');
+      }
+    }
+  }
+}
+
+function drawTerrain(c: CanvasRenderingContext2D): void {
+  const spotId = curSpotCfg().id;
+  const terrId = curTerr().id;
+  const pal = R.pal || buildPalette(spotId);
+  const camX = R.camX;
+  const camY = R.camY;
+  const horizonY = getHorizonY(R.h);
+
+  drawOrganicTerrain(
+    c,
+    R.w,
+    R.h,
+    horizonY,
+    camX,
+    camY,
+    R.time,
+    spotId,
+    terrId,
+    pal,
+    R.seed,
+  );
+
+  // Layered pixel sky, stars, sun/moon & dual parallax silhouettes
+  drawRoamBackdrop(c, R.w, R.h, camX, R.time, spotId, terrId, runtime.isBossFight);
+
+  // Soft horizon transition haze over the northern ground edge
+  const theme = EmberTH[spotId] || EmberTH[terrId] || EmberTH.bal_1;
+  const fogCol = typeof theme.fog === 'string' ? theme.fog : theme.sky[theme.sky.length - 1];
+  const haze = c.createLinearGradient(0, horizonY, 0, horizonY + 26);
+  haze.addColorStop(0, `${fogCol}55`);
+  haze.addColorStop(1, 'rgba(0,0,0,0)');
+  c.fillStyle = haze;
+  c.fillRect(0, horizonY, R.w, 26);
+}
+
+function drawProp(c: CanvasRenderingContext2D, wx: number, wy: number, kind: number, _themeColor: string): void {
+  const [sx, sy] = w2s(wx, wy);
+  const horizonY = getHorizonY(R.h);
+  if (sx < -60 || sx > R.w + 60 || sy < horizonY + 10 || sy > R.h + 60) return;
+
+  drawBiomeProp(c, sx, sy, curSpotCfg().id, curTerr().id, kind);
+}
+
+function drawEnemy(c: CanvasRenderingContext2D, m: RoamEnemy): void {
+  const [sx, sy] = w2s(m.x, m.y);
+  if (sx < -120 || sx > R.w + 120 || sy < -120 || sy > R.h + 120) return;
+
+  if (m.tele > 0) {
+    roCircle(
+      c,
+      sx,
+      sy,
+      m.isBoss ? 86 : 36,
+      (m.isBoss ? 86 : 36) * TILT,
+      'rgba(239,68,68,0.16)',
+      '#ef4444',
+      2,
+    );
+  }
+
+  const dissolveAmt = m.state === 'dead' ? clamp(1 - m.deadT / 0.7, 0, 1) : 0;
+  c.save();
+  if (m.face > 0) {
+    c.translate(sx, 0);
+    c.scale(-1, 1);
+    c.translate(-sx, 0);
+  }
+  drawStickmanCharacter(c, sx, sy, {
+    isPlayer: false,
+    isBoss: m.isBoss,
+    name: m.name,
+    uid: m.id,
+    scale: m.scale || 1,
+    phase: m.phase,
+    attackProgress: m.atkT > 0 ? 1 - m.atkT / 0.25 : m.tele > 0 ? 0.25 : 0,
+    hitFlash: m.hitFlash,
+    dissolve: dissolveAmt,
+  });
+  c.restore();
+
+  if (m.state !== 'dead' && (m.hp < m.maxHp || m.isBoss)) {
+    const bw = m.isBoss ? 78 : 36;
+    const bx = sx - bw / 2;
+    const by = sy - (m.isBoss ? 92 : 66);
+    c.fillStyle = '#09090b';
+    c.fillRect(bx - 1, by - 1, bw + 2, 6);
+    const ratio = clamp(m.hp / m.maxHp, 0, 1);
+    c.fillStyle = m.isBoss ? '#ef4444' : '#dc2626';
+    c.fillRect(bx, by, Math.round(bw * ratio), 4);
+  }
+}
+
+function drawPlayer(c: CanvasRenderingContext2D): void {
+  const p = R.p;
+  const cls = CLASSES_CONFIG[gameState.classId];
+  const isAwk = gameState.level >= 56 && gameState.specMode === 'awakening';
+  const isSuc = gameState.level >= 56 && gameState.specMode === 'succession';
+
+  for (const a of p.afterimages) {
+    const [ax, ay] = w2s(a.x, a.y);
+    c.save();
+    c.globalAlpha = a.a * 0.55;
+    if (a.face < 0) {
+      c.translate(ax, 0);
+      c.scale(-1, 1);
+      c.translate(-ax, 0);
+    }
+    drawStickmanCharacter(c, ax, ay, {
+      isPlayer: true,
+      classId: gameState.classId,
+      isAwakened: isAwk,
+      isSuccession: isSuc,
+      phase: a.phase,
+      moveSpeed: 90,
+      poseKind: a.poseKind || p.poseKind,
+      attackProgress: a.atkProgress ?? 0.42,
+      hitFlash: 0,
+      isClone: true,
+    });
+    c.restore();
+  }
+
+  const [sx, sy] = w2s(p.x, p.y);
+  if (R.invT > 0 && Math.floor(R.time * 14) % 2 === 0) {
+    c.save();
+    c.globalAlpha = 0.45;
+  }
+
+  if (R.deadT > 0) {
+    roCircle(c, sx, sy, 22, 13, 'rgba(248,113,113,0.18)', '#f87171', 2);
+  } else {
+    c.save();
+    if (p.face < 0) {
+      c.translate(sx, 0);
+      c.scale(-1, 1);
+      c.translate(-sx, 0);
+    }
+    drawStickmanCharacter(c, sx, sy, {
+      isPlayer: true,
+      classId: gameState.classId,
+      isAwakened: isAwk,
+      isSuccession: isSuc,
+      phase: p.phase,
+      moveSpeed: p.moveSpeed,
+      poseKind: p.poseKind,
+      attackProgress: p.atkT > 0 ? 1 - p.atkT / Math.max(0.01, p.atkDur) : 0,
+      dodgeProgress: p.dodgeT > 0 ? p.dodgeT / 0.25 : 0,
+      recoilProgress: p.recoilT > 0 ? p.recoilT / 0.22 : 0,
+      hitFlash: p.hitFlash,
+    });
+    c.restore();
+
+    if (runtime.playerBuffs.spdTimer > 0) {
+      roCircle(c, sx, sy + 2, 22, 13, null, cls.accentHex, 1.5);
+    }
+  }
+
+  if (R.invT > 0 && Math.floor(R.time * 14) % 2 === 0) {
+    c.restore();
+  }
+}
+
+function drawPickup(c: CanvasRenderingContext2D, pk: RoamPickup): void {
+  const [sx, sy] = w2s(pk.x, pk.y);
+  const py = sy - pk.z - Math.abs(Math.sin(pk.bob)) * 4;
+  roCircle(c, sx, sy + 3, 6, 3, 'rgba(0,0,0,0.35)');
+  const col =
+    pk.kind === 'silver'
+      ? '#fbbf24'
+      : pk.kind === 'gear'
+        ? '#f59e0b'
+        : pk.kind === 'mem'
+          ? '#a855f7'
+          : pk.kind === 'bsW' || pk.kind === 'bsA'
+            ? '#f87171'
+            : '#94a3b8';
+  c.fillStyle = col;
+  c.fillRect(sx - 4, py - 4, 8, 8);
+  c.strokeStyle = '#09090b';
+  c.lineWidth = 1.5;
+  c.strokeRect(sx - 4, py - 4, 8, 8);
+}
+
+function drawBossBanner(c: CanvasRenderingContext2D): void {
+  if (!R.boss) return;
+  const m = R.boss.mob;
+  const w = Math.min(360, R.w - 40);
+  const x = (R.w - w) * 0.5;
+  const y = 14;
+
+  c.fillStyle = 'rgba(12,10,9,0.88)';
+  c.fillRect(x, y, w, 34);
+  c.strokeStyle = m.rage ? '#ef4444' : '#c9a45c';
+  c.lineWidth = 2;
+  c.strokeRect(x, y, w, 34);
+
+  c.fillStyle = '#f5ecd9';
+  c.font = 'bold 12px Cinzel, serif';
+  c.textAlign = 'left';
+  c.fillText(`${m.name}${m.bars && m.bars > 1 ? ` (x${m.barNow})` : ''}`, x + 8, y + 14);
+
+  const curBarHp =
+    m.bars && m.bars > 1 && m.barMax ? m.hp - Math.max(0, (m.barNow || 1) - 1) * m.barMax : m.hp;
+  const maxBarHp = m.bars && m.bars > 1 && m.barMax ? m.barMax : m.maxHp;
+  const pct = clamp(curBarHp / Math.max(1, maxBarHp), 0, 1);
+
+  c.fillStyle = '#1c1917';
+  c.fillRect(x + 8, y + 20, w - 16, 8);
+  c.fillStyle = m.rage ? '#dc2626' : '#f59e0b';
+  c.fillRect(x + 8, y + 20, Math.round((w - 16) * pct), 8);
+}
+
+function render(): void {
+  const c = R.ctx;
+  if (!c) return;
+  syncTerrain();
+
+  c.save();
+  if (R.shakeT > 0) {
+    c.translate((Math.random() - 0.5) * R.shakeMag * 2, (Math.random() - 0.5) * R.shakeMag * 2);
+  }
+
+  drawTerrain(c);
+
+  // Pass 1: Tilted ground runes, fissures, and aura circles (under actors & shadows)
+  drawVfxGroundPass(c, R, w2s);
+
+  // Collect drawable entities for Y-depth sort
+  const drawList: Array<{ y: number; fn: () => void }> = [];
+  const themeColor = curTerr().theme;
+
+  // Deterministic props around camera
+  const pcx = Math.floor(R.p.x / 220);
+  const pcy = Math.floor(R.p.y / 220);
+  for (let py = pcy - 2; py <= pcy + 2; py++) {
+    for (let px = pcx - 2; px <= pcx + 2; px++) {
+      const h = hash2(px, py, R.seed ^ 0x4b1d);
+      if ((h & 3) === 0) {
+        const wx = px * 220 + ((h >>> 4) % 140);
+        const wy = py * 220 + ((h >>> 12) % 140);
+        const kind = (h >>> 2) % 3;
+        drawList.push({ y: wy, fn: () => drawProp(c, wx, wy, kind, themeColor) });
+      }
+    }
+  }
+
+  for (const pk of R.pickups) {
+    drawList.push({ y: pk.y, fn: () => drawPickup(c, pk) });
+  }
+
+  for (const m of liveMobs()) {
+    drawList.push({ y: m.y, fn: () => drawEnemy(c, m) });
+  }
+  for (const g of R.cells.values()) {
+    for (const m of g.mobs) {
+      if (m.state === 'dead' && m.deadT > 0) {
+        drawList.push({ y: m.y, fn: () => drawEnemy(c, m) });
+      }
+    }
+  }
+
+  drawList.push({ y: R.p.y, fn: () => drawPlayer(c) });
+  collectVfxActorDrawables(c, R, w2s, drawList);
+
+  drawList.sort((a, b) => a.y - b.y);
+  for (const item of drawList) item.fn();
+
+  // Boss portal intro ring
+  if (R.boss && R.boss.riftT > 0) {
+    const [bx, by] = w2s(R.boss.mob.x, R.boss.mob.y);
+    roCircle(c, bx, by, 54, 34, 'rgba(139,92,246,0.2)', '#a855f7', 2.5);
+  }
+
+  for (const pr of R.projectiles) {
+    const [px, py] = w2s(pr.x, pr.y);
+    const sx = Math.round(px * 0.5) * 2;
+    const sy = Math.round(py * 0.5) * 2;
+    c.fillStyle = pr.color;
+    c.fillRect(sx - 4, sy - 4, 8, 8);
+    c.fillStyle = '#fef2f2';
+    c.fillRect(sx - 2, sy - 2, 4, 4);
+  }
+
+  // Pass 4 & 5: Aerial trails, beams, lightning forks, slashes & pixel core bursts
+  drawVfxAerialPass(c, R, w2s);
+
+  // Subtle biome weather motes (fireflies, embers, wisps, desert dust, arcane sparks)
+  drawBiomeWeather(c, R.time);
+
+  // Floating numbers
+  c.textAlign = 'center';
+  for (const d of R.dmgs) {
+    const [dx, dy] = w2s(d.x, d.y);
+    c.save();
+    c.globalAlpha = clamp(1 - d.t / d.dur, 0, 1);
+    c.font = `bold ${d.size}px JetBrains Mono, monospace`;
+    c.lineWidth = 3;
+    c.strokeStyle = '#09090b';
+    c.strokeText(d.text, dx, dy);
+    c.fillStyle = d.color;
+    c.fillText(d.text, dx, dy);
+    c.restore();
+  }
+
+  // Low HP vignette
+  const pStats = calculatePlayerStats();
+  if (runtime.playerHp > 0 && runtime.playerHp < pStats.hp * 0.25) {
+    const pulse = 0.22 + 0.14 * Math.sin(R.time * 6);
+    c.strokeStyle = `rgba(220,38,38,${pulse})`;
+    c.lineWidth = 14;
+    c.strokeRect(0, 0, R.w, R.h);
+  }
+
+  c.restore();
+
+  drawBossBanner(c);
+
+  if (R.dbg) {
+    c.fillStyle = 'rgba(0,0,0,0.75)';
+    c.fillRect(8, R.h - 62, 270, 54);
+    c.fillStyle = '#34d399';
+    c.font = '11px JetBrains Mono, monospace';
+    c.textAlign = 'left';
+    c.fillText(`Pos: ${Math.round(R.p.x)}, ${Math.round(R.p.y)} | State: ${R.p.state}`, 14, R.h - 44);
+    c.fillText(`Cells: ${R.cells.size} | Mobs: ${liveMobs().length} | Pickups: ${R.pickups.length}`, 14, R.h - 28);
+    c.fillText(`Spot: ${curSpotCfg().id} | PX=${PX} | Sim=${runtime.simSpeed}x`, 14, R.h - 14);
+  }
+}
+
+function sizeStage(): void {
+  const stage = document.getElementById('hx-stage');
+  if (!stage) return;
+  const top = document.getElementById('hx-top');
+  const bot = document.getElementById('hx-bottom-nav');
+  const th = top ? top.getBoundingClientRect().height : 56;
+  const bh = bot ? bot.getBoundingClientRect().height : 56;
+  const h = Math.max(240, window.innerHeight - th - bh);
+  stage.style.height = `${h}px`;
+}
+
+function resizeCanvas(): void {
+  const cvs = document.getElementById('battle-canvas') as HTMLCanvasElement | null;
+  if (!cvs || !cvs.parentElement) return;
+  R.cvs = cvs;
+  R.ctx = cvs.getContext('2d');
+  const rect = cvs.parentElement.getBoundingClientRect();
+  R.w = Math.max(320, Math.round(rect.width));
+  R.h = Math.max(220, Math.round(rect.height));
+  cvs.width = R.w;
+  cvs.height = R.h;
+  if (R.ctx) R.ctx.imageSmoothingEnabled = false;
+}
+
+let roamInitialized = false;
+
+export const ROAM = {
+  init(): void {
+    sizeStage();
+    resizeCanvas();
+    syncTerrain();
+    updateCells();
+
+    if (!roamInitialized) {
+      roamInitialized = true;
+      window.addEventListener('resize', () => {
+        sizeStage();
+        resizeCanvas();
+      });
+      window.addEventListener('keydown', (e) => {
+        if (e.key === '`') {
+          const tag = (document.activeElement as HTMLElement | null)?.tagName;
+          if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+          R.dbg = !R.dbg;
+        }
+      });
+      window.addEventListener('pagehide', bankPickups);
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) bankPickups();
+      });
+    }
+
+    registerCombatWorldBridge({
+      isPlayerDead: () => R.deadT > 0,
+      hasLiveTargets: () => {
+        const range = clsRange() + 36;
+        const r2 = range * range;
+        return liveMobs().some((m) => dist2(R.p.x, R.p.y, m.x, m.y) <= r2);
+      },
+      dealDamageToEnemies: (mult, critRoll, isAoe, opts) => dealDamage(mult, critRoll, isAoe, opts),
+      triggerVfx: (typeOrCtx, color) => triggerSkillVfx(typeOrCtx, color),
+      spawnFloatingText: (x, y, text, color, size) => addFloat(x, y, text, color, size),
+      onPlayerLevelUp: () => addVfx('lvl', R.p.x, R.p.y, '#fbbf24', 1, 0.8),
+      getPlayerScreenPos: () => ({ x: R.p.x, y: R.p.y }),
+    });
+  },
+
+  resize: resizeCanvas,
+  sizeStage,
+  bankPickups,
+  startBoss,
+
+  onSpotChanged(): void {
+    bankPickups();
+    resetBiomeWeather();
+    resetTerrainChunks();
+    R.cells.clear();
+    R.projectiles = [];
+    R.vfxs = [];
+    R.particles = [];
+    R.dmgs = [];
+    R.p.targetId = null;
+    R.p.wp = null;
+    R.spotId = null;
+    if (R.boss) {
+      R.boss = null;
+      runtime.isBossFight = false;
+    }
+    syncTerrain();
+    updateCells();
+  },
+
+  step(dt: number): void {
+    R.time += dt;
+    syncTerrain();
+    updateCells();
+    stepPlayer(dt);
+    stepMobs(dt);
+    stepPickups(dt);
+    stepEffects(dt);
+    const camLerp = Math.min(1, dt * 6);
+    R.camX += (R.p.x - R.camX) * camLerp;
+    R.camY += (R.p.y - R.camY) * camLerp;
+  },
+
+  render,
+
+  autoBossEnabled(): boolean {
+    return R.autoBoss;
+  },
+
+  setAutoBoss(val: boolean): void {
+    R.autoBoss = val;
+    try {
+      localStorage.setItem(AUTOBOSS_KEY, val ? '1' : '0');
+    } catch {
+      /* ignore */
+    }
+    EmberEvents.emit('ui:refresh', undefined);
+  },
+
+  isDebug(): boolean {
+    return R.dbg;
+  },
+
+  setDebug(val: boolean): void {
+    R.dbg = val;
+  },
+
+  toggleDebug(): boolean {
+    R.dbg = !R.dbg;
+    return R.dbg;
+  },
+
+  getTelemetry() {
+    return {
+      x: Math.round(R.p.x),
+      y: Math.round(R.p.y),
+      state: R.p.state,
+      targetId: R.p.targetId,
+      cells: R.cells.size,
+      mobs: liveMobs().length,
+      pickups: R.pickups.length,
+      bossName: R.boss ? R.boss.mob.name : null,
+      spotId: curSpotCfg().id,
+      autoBoss: R.autoBoss,
+      debugOverlay: R.dbg,
+    };
+  },
+};

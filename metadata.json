@@ -1,0 +1,6 @@
+{
+  "name": "Emberdune Chronicles",
+  "description": "Black Desert-inspired auto-roam idle RPG with procedural pixel art, WebAudio synth, Save Vault, and Dev Workbench.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

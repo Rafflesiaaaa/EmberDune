@@ -1,0 +1,719 @@
+import { EmberEvents } from '../core/events';
+import { SPOT_BOSS_KILLS, formatNum } from '../core/utils';
+import {
+  CLASSES_CONFIG,
+  FLOW_COMBO_MULTS,
+  getEffectiveSkill,
+} from '../data/classes';
+import {
+  ENHANCEMENT_LEVELS,
+  GEAR_CATALOG,
+  WEAPON_SLOTS,
+  getEnhanceLabel,
+} from '../data/gear';
+import {
+  MAIN_QUESTLINE,
+  TERRITORIES_CONFIG,
+  terrById,
+} from '../data/world';
+import { saveGame } from '../state/persistence';
+import {
+  calculatePlayerStats,
+  createGearInstance,
+  curSpotCfg,
+  curTerr,
+  freshCombo,
+  gameState,
+  getExpForNextLevel,
+  getSelectedEnhanceItem,
+  getSkillExpForNextLevel,
+  runtime,
+  syncAvailableSp,
+  territoryBossUnlocked,
+} from '../state/store';
+import type {
+  ClassConfig,
+  EnemyEntity,
+  PlayerStats,
+  RoamEnemy,
+  SequenceKey,
+  SkillConfig,
+  TerritoryConfig,
+  VfxCastContext,
+  VfxCastTarget,
+} from '../types/game';
+
+export interface CombatDamageResult {
+  primary: RoamEnemy | null;
+  targets?: VfxCastTarget[];
+  hadCrit: boolean;
+  kills: number;
+}
+
+export interface CombatWorldBridge {
+  isPlayerDead(): boolean;
+  hasLiveTargets(): boolean;
+  dealDamageToEnemies(
+    mult: number,
+    isCritRoll: number,
+    isAoe: boolean,
+    opts?: {
+      useAap?: boolean;
+      dpShred?: number;
+      dpShredDur?: number;
+      vfxType?: string;
+    },
+  ): CombatDamageResult;
+  triggerVfx(typeOrCtx: string | VfxCastContext, color?: string): void;
+  spawnFloatingText(
+    x: number,
+    y: number,
+    text: string,
+    color: string,
+    size?: number,
+  ): void;
+  onPlayerLevelUp(): void;
+  getPlayerScreenPos(): { x: number; y: number };
+}
+
+let worldBridge: CombatWorldBridge = {
+  isPlayerDead: () => false,
+  hasLiveTargets: () => false,
+  dealDamageToEnemies: () => ({ primary: null, hadCrit: false, kills: 0 }),
+  triggerVfx: () => {},
+  spawnFloatingText: () => {},
+  onPlayerLevelUp: () => {},
+  getPlayerScreenPos: () => ({ x: 0, y: 0 }),
+};
+
+export function registerCombatWorldBridge(bridge: CombatWorldBridge): void {
+  worldBridge = bridge;
+}
+
+export function registerKills(n: number): void {
+  const t = curTerr();
+  const s = curSpotCfg();
+  const prev = gameState.spotKills[s.id] || 0;
+  gameState.regionKills[t.id] = (gameState.regionKills[t.id] || 0) + n;
+  gameState.spotKills[s.id] = Math.min(SPOT_BOSS_KILLS, prev + n);
+  if (prev < SPOT_BOSS_KILLS && prev + n >= SPOT_BOSS_KILLS) {
+    EmberEvents.emit('toast:shown', {
+      message: `${s.name} Boss unlocked (${s.sb.name})! Open World Map or press the Boss button.`,
+      type: 'boss',
+    });
+    EmberEvents.emit('log:added', {
+      message: `${s.name} Boss unlocked: ${s.sb.name} (${SPOT_BOSS_KILLS}/${SPOT_BOSS_KILLS} kills).`,
+      category: 'combat',
+    });
+  }
+}
+
+export function spotBossRewards(enemy: EnemyEntity, territory: TerritoryConfig): void {
+  const spotIdx = enemy.spotIdx ?? gameState.spotIndex;
+  const spot = territory.spots[spotIdx];
+  if (!spot) return;
+
+  const firstClear = !gameState.spotBossCleared[spot.id];
+  gameState.spotBossCleared[spot.id] = true;
+  const sb = spot.sb;
+
+  gameState.currencies.silver += sb.silver;
+  gameState.currencies.blackStoneWeapon += sb.bs;
+  gameState.currencies.blackStoneArmor += sb.bs;
+  gameState.totalSp += sb.sp;
+  syncAvailableSp();
+  grantPlayerExp(sb.exp);
+  grantSkillExp(Math.round(sb.exp * 0.9));
+  gameState.stats.totalBossKills += 1;
+
+  if (spot.drops.length && Math.random() < 0.45 && gameState.inventory.length < 60) {
+    const tid = spot.drops[Math.floor(Math.random() * spot.drops.length)];
+    if (GEAR_CATALOG[tid]) {
+      gameState.inventory.push(createGearInstance(tid, 0));
+      EmberEvents.emit('log:added', {
+        message: `${enemy.name} dropped ${GEAR_CATALOG[tid].name}!`,
+        category: 'loot',
+      });
+    }
+  }
+
+  EmberEvents.emit('toast:shown', {
+    message: `${enemy.name} slain! +${formatNum(sb.silver)} Silver, +${sb.sp} SP, +${sb.bs} Black Stones`,
+    type: 'boss',
+  });
+  EmberEvents.emit('log:added', {
+    message: `Spot Boss defeated: ${enemy.name} (+${formatNum(sb.silver)} Silver, +${sb.sp} SP).`,
+    category: 'combat',
+  });
+
+  if (firstClear && territoryBossUnlocked(territory.id)) {
+    EmberEvents.emit('toast:shown', {
+      message: `All 3 spots cleared in ${territory.name}! Territory Boss (${territory.boss.name}) unlocked!`,
+      type: 'boss',
+    });
+    EmberEvents.emit('log:added', {
+      message: `Territory Boss unlocked: ${territory.boss.name} in ${territory.name}.`,
+      category: 'combat',
+    });
+  }
+}
+
+export function handleEnemyDefeated(enemy: EnemyEntity): void {
+  const territory = enemy.tid ? terrById(enemy.tid) : curTerr();
+  const tIdx = Math.max(0, TERRITORIES_CONFIG.indexOf(territory));
+
+  if (enemy.isBoss && enemy.isSpotBoss) {
+    spotBossRewards(enemy, territory);
+    runtime.isBossFight = false;
+    EmberEvents.emit('enemy:defeated', {
+      enemy: enemy as RoamEnemy,
+      silver: territory.spots[enemy.spotIdx ?? gameState.spotIndex]?.sb.silver || 0,
+      exp: territory.spots[enemy.spotIdx ?? gameState.spotIndex]?.sb.exp || 0,
+      isBoss: true,
+    });
+    EmberEvents.emit('ui:refresh', undefined);
+    saveGame(true);
+    return;
+  }
+
+  if (enemy.isBoss) {
+    gameState.bossKills[territory.id] = (gameState.bossKills[territory.id] || 0) + 1;
+    gameState.stats.totalBossKills += 1;
+    const silverGain = territory.boss.silver;
+    gameState.currencies.silver += silverGain;
+    gameState.currencies.memoryFragments += 3;
+    gameState.currencies.blackStoneWeapon += 2;
+    gameState.currencies.blackStoneArmor += 2;
+    gameState.totalSp += territory.boss.sp;
+    syncAvailableSp();
+
+    grantPlayerExp(territory.boss.exp);
+    grantSkillExp(Math.round(territory.boss.exp * 0.9));
+
+    const st = gameState.bossDropStreak[territory.id] || 0;
+    const dropChance = Math.min(1, 0.2 * (st + 1));
+    if (territory.boss.drops.length && Math.random() < dropChance && gameState.inventory.length < 60) {
+      gameState.bossDropStreak[territory.id] = 0;
+      const dropTplId = territory.boss.drops[Math.floor(Math.random() * territory.boss.drops.length)];
+      if (GEAR_CATALOG[dropTplId]) {
+        gameState.inventory.push(createGearInstance(dropTplId, 0));
+        EmberEvents.emit('toast:shown', {
+          message: `BOSS DROP! Obtained ${GEAR_CATALOG[dropTplId].name}!`,
+          type: 'boss',
+        });
+        EmberEvents.emit('log:added', {
+          message: `${territory.boss.name} dropped legendary Boss Gear: ${GEAR_CATALOG[dropTplId].name}!`,
+          category: 'loot',
+        });
+      }
+    } else {
+      gameState.bossDropStreak[territory.id] = Math.min(4, st + 1);
+      EmberEvents.emit('log:added', {
+        message: `${territory.boss.name} did not drop Boss Gear (next chance: ${Math.round(Math.min(1, 0.2 * (gameState.bossDropStreak[territory.id] + 1)) * 100)}%).`,
+        category: 'loot',
+      });
+    }
+
+    if (tIdx + 1 < TERRITORIES_CONFIG.length && gameState.unlockedTerritories <= tIdx + 1) {
+      gameState.unlockedTerritories = tIdx + 2;
+      const nextTerr = TERRITORIES_CONFIG[tIdx + 1];
+      EmberEvents.emit('toast:shown', {
+        message: `New Territory Unlocked: ${nextTerr.name}!`,
+        type: 'success',
+      });
+      EmberEvents.emit('log:added', {
+        message: `Unlocked ${nextTerr.name} after defeating ${territory.boss.name}.`,
+        category: 'combat',
+      });
+    }
+
+    EmberEvents.emit('log:added', {
+      message: `Slain Boss ${territory.boss.name}: +${formatNum(silverGain)} Silver, +3 Mem Frags, +${territory.boss.sp} SP.`,
+      category: 'combat',
+    });
+    runtime.isBossFight = false;
+
+    EmberEvents.emit('enemy:defeated', {
+      enemy: enemy as RoamEnemy,
+      silver: silverGain,
+      exp: territory.boss.exp,
+      isBoss: true,
+    });
+    EmberEvents.emit('ui:refresh', undefined);
+    saveGame(true);
+    return;
+  }
+
+  // Regular / Elite enemy
+  const spot = curSpotCfg();
+  const eliteMult = enemy.scale > 1.05 ? 1.8 : 1.0;
+
+  registerKills(1);
+  gameState.stats.totalKills += 1;
+
+  const silverDrop = Math.round(spot.silver * eliteMult * (0.9 + Math.random() * 0.25));
+  gameState.currencies.silver += silverDrop;
+
+  const expDrop = Math.round(spot.exp * eliteMult);
+  grantPlayerExp(expDrop);
+  grantSkillExp(Math.round(expDrop * 0.85));
+
+  if (gameState.autoSellTrash) {
+    gameState.currencies.silver += Math.round(spot.trashVal * eliteMult);
+  } else {
+    gameState.trashLoot.count += 1;
+    gameState.trashLoot.value += Math.round(spot.trashVal * eliteMult);
+  }
+
+  if (Math.random() < 0.08 * eliteMult) {
+    gameState.currencies.blackStoneWeapon += 1;
+  }
+  if (Math.random() < 0.08 * eliteMult) {
+    gameState.currencies.blackStoneArmor += 1;
+  }
+  if (Math.random() < 0.025 * eliteMult) {
+    gameState.currencies.memoryFragments += 1;
+  }
+
+  if (Math.random() < 0.012 * eliteMult && gameState.inventory.length < 60 && spot.drops.length > 0) {
+    const dropTplId = spot.drops[Math.floor(Math.random() * spot.drops.length)];
+    if (GEAR_CATALOG[dropTplId]) {
+      gameState.inventory.push(createGearInstance(dropTplId, 0));
+      EmberEvents.emit('toast:shown', {
+        message: `Looted ${GEAR_CATALOG[dropTplId].name}!`,
+        type: 'success',
+      });
+      EmberEvents.emit('log:added', {
+        message: `Dropped equipment: ${GEAR_CATALOG[dropTplId].name}.`,
+        category: 'loot',
+      });
+    }
+  }
+
+  EmberEvents.emit('enemy:defeated', {
+    enemy: enemy as RoamEnemy,
+    silver: silverDrop,
+    exp: expDrop,
+    isBoss: false,
+  });
+}
+
+export function grantPlayerExp(amount: number): void {
+  gameState.exp += amount;
+  let leveledUp = false;
+  let levelsGained = 0;
+
+  while (gameState.exp >= getExpForNextLevel(gameState.level)) {
+    gameState.exp -= getExpForNextLevel(gameState.level);
+    gameState.level += 1;
+    gameState.totalSp += 1;
+    leveledUp = true;
+    levelsGained += 1;
+  }
+
+  if (leveledUp) {
+    syncAvailableSp();
+    const newStats = calculatePlayerStats();
+    runtime.playerHp = newStats.hp;
+    runtime.screenShake = Math.max(runtime.screenShake, 0.25);
+
+    const pos = worldBridge.getPlayerScreenPos();
+    worldBridge.spawnFloatingText(pos.x, pos.y - 24, `LEVEL ${gameState.level}!`, '#fbbf24', 18);
+    worldBridge.onPlayerLevelUp();
+
+    EmberEvents.emit('player:levelUp', { level: gameState.level });
+    EmberEvents.emit('toast:shown', {
+      message: `Level Up! Lv. ${gameState.level} (+${levelsGained} SP)`,
+      type: 'success',
+    });
+    EmberEvents.emit('log:added', {
+      message: `Reached Character Level ${gameState.level}! (+${levelsGained} SP)`,
+      category: 'combat',
+    });
+
+    if (gameState.level >= 56 && gameState.specMode === 'none') {
+      EmberEvents.emit('toast:shown', {
+        message: 'Lv. 56 Reached! Choose Awakening or Succession in the Skills window!',
+        type: 'boss',
+      });
+    }
+    EmberEvents.emit('ui:refresh', undefined);
+  }
+}
+
+export function grantSkillExp(amount: number): void {
+  gameState.skillExp += amount;
+  let gained = 0;
+  while (gameState.skillExp >= getSkillExpForNextLevel(gameState.skillLevel)) {
+    gameState.skillExp -= getSkillExpForNextLevel(gameState.skillLevel);
+    gameState.skillLevel += 1;
+    gameState.totalSp += 2;
+    gained += 2;
+  }
+  if (gained > 0) {
+    syncAvailableSp();
+    EmberEvents.emit('log:added', {
+      message: `Skill Mastery Lv. ${gameState.skillLevel}! (+${gained} SP)`,
+      category: 'combat',
+    });
+  }
+}
+
+export function getCombatSequencePriority(): SequenceKey[] {
+  const isAwk = gameState.level >= 56 && gameState.specMode === 'awakening';
+  if (isAwk) return ['awakening', 'A', 'B', 'C'];
+  return ['A', 'B', 'C'];
+}
+
+export function isSkillReadyToCast(sk: SkillConfig): boolean {
+  if (!sk) return false;
+  if (sk.isAwakening && (gameState.level < 56 || gameState.specMode !== 'awakening')) return false;
+  if (gameState.level < sk.unlockLv) return false;
+  if ((gameState.skillLevels[sk.id] || 0) <= 0) return false;
+  return (runtime.skillCooldowns[sk.id] || 0) <= 0;
+}
+
+export function executeSkillCast(
+  sk: SkillConfig,
+  comboStep: number,
+  cls: ClassConfig,
+  pStats: PlayerStats,
+): void {
+  const rank = gameState.skillLevels[sk.id] || 1;
+  const effSk = getEffectiveSkill(sk, gameState.classId, gameState.specMode, gameState.level);
+  const rankMult = 1 + (rank - 1) * 0.14;
+  const hasFlow = !!gameState.flowUnlocks[sk.id];
+  const chainBonus = FLOW_COMBO_MULTS[Math.min(3, comboStep)] || 1.0;
+
+  const totalMult = (effSk.mult + (hasFlow ? sk.flow.extraMult : 0)) * rankMult * chainBonus;
+
+  const baseCrit = pStats.crit + (effSk.bonusCrit || 0) + (hasFlow && sk.flow.bonusCrit ? sk.flow.bonusCrit : 0);
+  const isAoe = !!(effSk.aoe || (hasFlow && sk.flow.aoe));
+  const useAap = !!effSk.useAap || sk.isAwakening;
+
+  const dpShred = effSk.dpShred || (hasFlow && sk.flow.dpShred ? sk.flow.dpShred : 0);
+  const dpShredDur = effSk.dpShredDur || (hasFlow && sk.flow.dpShredDur ? sk.flow.dpShredDur : 0);
+
+  const healPct = (effSk.healPct || 0) + (hasFlow && sk.flow.healPct ? sk.flow.healPct : 0);
+  if (healPct > 0) {
+    const healAmt = Math.round(pStats.hp * healPct);
+    runtime.playerHp = Math.min(pStats.hp, runtime.playerHp + healAmt);
+    const pos = worldBridge.getPlayerScreenPos();
+    worldBridge.spawnFloatingText(pos.x, pos.y - 10, `+${healAmt}`, '#34d399', 14);
+  }
+
+  const buffSpd = Math.max(effSk.buffSpd || 0, hasFlow && sk.flow.buffSpd ? sk.flow.buffSpd : 0);
+  const buffSpdDur = Math.max(effSk.buffSpdDur || 0, hasFlow && sk.flow.buffSpdDur ? sk.flow.buffSpdDur : 0);
+  if (buffSpd > 0 && buffSpdDur > 0) {
+    runtime.playerBuffs.spdBonus = Math.max(runtime.playerBuffs.spdBonus, buffSpd);
+    runtime.playerBuffs.spdTimer = Math.max(runtime.playerBuffs.spdTimer, buffSpdDur);
+  }
+
+  runtime.skillCooldowns[sk.id] = sk.cd;
+  runtime.combo.seqKey = sk.seqKey;
+  runtime.combo.stepIndex = comboStep;
+  runtime.combo.chainCount = comboStep + 1;
+  runtime.combo.lastCastSeq = sk.seqKey;
+  runtime.combo.lastCastStep = comboStep;
+  runtime.combo.lastCastTime = Date.now();
+
+  if (gameState.classId === 'striker' && sk.seqKey === 'awakening') {
+    runtime.playerAnim.echoTimer = Math.max(runtime.playerAnim.echoTimer, 2.2);
+  }
+
+  runtime.playerAnim.state = 'attack';
+  runtime.playerAnim.timer = 0.3;
+
+  const vfxType = effSk.vfx || 'slash';
+  const vfxColor = effSk.useAap ? '#fbbf24' : cls.accentHex;
+
+  const res = worldBridge.dealDamageToEnemies(totalMult, baseCrit, isAoe, {
+    useAap,
+    dpShred,
+    dpShredDur,
+    vfxType,
+  });
+
+  worldBridge.triggerVfx({
+    type: vfxType,
+    color: vfxColor,
+    skillId: sk.id,
+    classId: gameState.classId,
+    isAoe,
+    useAap,
+    hasFlow,
+    twistKind: effSk.twistKind,
+    chainCount: runtime.combo.chainCount,
+    step: sk.step,
+    hadCrit: res.hadCrit,
+    targetX: res.primary ? res.primary.x : undefined,
+    targetY: res.primary ? res.primary.y : undefined,
+    targets: res.targets,
+  });
+
+  if (res.hadCrit && (effSk.isAwakening || comboStep >= 2)) {
+    runtime.playerAnim.hitStop = Math.max(runtime.playerAnim.hitStop, 0.042);
+    runtime.screenShake = Math.max(runtime.screenShake, effSk.isAwakening ? 0.35 : 0.22);
+  }
+
+  EmberEvents.emit('skill:cast', {
+    skill: effSk,
+    hasFlow,
+    chainCount: runtime.combo.chainCount,
+    classId: gameState.classId,
+  });
+
+  EmberEvents.emit('combat:attack', {
+    skill: effSk,
+    isCrit: res.hadCrit,
+    vfxType,
+    primary: res.primary,
+    hadCrit: res.hadCrit,
+  });
+
+  runtime.playerAttackTimer = Math.max(0.28, 0.62 / (1 + pStats.spd));
+}
+
+export function runCombatStep(dt: number): void {
+  const cls = CLASSES_CONFIG[gameState.classId];
+  const pStats = calculatePlayerStats();
+
+  if (runtime.playerBuffs.spdTimer > 0) {
+    runtime.playerBuffs.spdTimer = Math.max(0, runtime.playerBuffs.spdTimer - dt);
+    if (runtime.playerBuffs.spdTimer <= 0) {
+      runtime.playerBuffs.spdBonus = 0;
+    }
+  }
+
+  if (runtime.playerAnim.hitFlash > 0) {
+    runtime.playerAnim.hitFlash = Math.max(0, runtime.playerAnim.hitFlash - dt);
+  }
+  if (runtime.playerAnim.timer > 0) {
+    runtime.playerAnim.timer = Math.max(0, runtime.playerAnim.timer - dt);
+    if (runtime.playerAnim.timer <= 0) runtime.playerAnim.state = 'idle';
+  }
+  if (runtime.playerAnim.echoTimer > 0) {
+    runtime.playerAnim.echoTimer = Math.max(0, runtime.playerAnim.echoTimer - dt);
+  }
+  if (runtime.playerAnim.hitStop > 0) {
+    runtime.playerAnim.hitStop = Math.max(0, runtime.playerAnim.hitStop - dt);
+  }
+
+  const cdRate = 1 + pStats.spd * 0.35;
+  for (const skId of Object.keys(runtime.skillCooldowns)) {
+    if (runtime.skillCooldowns[skId] > 0) {
+      runtime.skillCooldowns[skId] = Math.max(0, runtime.skillCooldowns[skId] - dt * cdRate);
+    }
+  }
+
+  if (worldBridge.isPlayerDead()) return;
+
+  // Passive HP regen
+  if (runtime.playerHp < pStats.hp) {
+    runtime.playerHp = Math.min(pStats.hp, runtime.playerHp + pStats.hp * pStats.hpRegen * dt);
+  }
+
+  runtime.playerAttackTimer -= dt;
+  if (runtime.playerAttackTimer > 0) return;
+
+  if (!worldBridge.hasLiveTargets()) {
+    runtime.playerAttackTimer = 0.15;
+    return;
+  }
+
+  // Try continuing current combo sequence
+  if (runtime.combo.seqKey) {
+    const activeSeq = cls.sequences[runtime.combo.seqKey];
+    const nextStep = runtime.combo.stepIndex + 1;
+    if (activeSeq && nextStep < activeSeq.skills.length) {
+      const nextSkill = activeSeq.skills[nextStep];
+      if (isSkillReadyToCast(nextSkill)) {
+        executeSkillCast(nextSkill, nextStep, cls, pStats);
+        return;
+      }
+      const nextCd = runtime.skillCooldowns[nextSkill.id] || 0;
+      const unlocked =
+        (!nextSkill.isAwakening || (gameState.level >= 56 && gameState.specMode === 'awakening')) &&
+        gameState.level >= nextSkill.unlockLv &&
+        (gameState.skillLevels[nextSkill.id] || 0) > 0;
+      if (unlocked && nextCd > 0 && nextCd <= 1.0) {
+        // Brief hold to preserve 4-step chain
+        runtime.playerAttackTimer = Math.min(0.22, nextCd);
+        return;
+      }
+    }
+    runtime.combo.seqKey = null;
+    runtime.combo.stepIndex = -1;
+    runtime.combo.chainCount = 0;
+  }
+
+  // Pick priority sequence opener
+  const priority = getCombatSequencePriority();
+  for (const seqKey of priority) {
+    const seq = cls.sequences[seqKey];
+    if (!seq) continue;
+    const opener = seq.skills[0];
+    if (opener && isSkillReadyToCast(opener)) {
+      executeSkillCast(opener, 0, cls, pStats);
+      return;
+    }
+  }
+
+  // Basic attack fallback
+  runtime.playerAnim.state = 'attack';
+  runtime.playerAnim.timer = 0.22;
+  const isWizard = gameState.classId === 'wizard';
+  const vfxType = isWizard ? 'fireball' : 'slash';
+  worldBridge.triggerVfx(vfxType, cls.accentHex);
+
+  const res = worldBridge.dealDamageToEnemies(0.72, pStats.crit, isWizard, {
+    useAap: false,
+    vfxType,
+  });
+
+  EmberEvents.emit('combat:attack', {
+    skill: null,
+    isCrit: res.hadCrit,
+    vfxType,
+    primary: res.primary,
+    hadCrit: res.hadCrit,
+  });
+
+  runtime.playerAttackTimer = Math.max(0.32, 0.72 / (1 + pStats.spd));
+}
+
+export function executeEnhancement(): void {
+  const item = getSelectedEnhanceItem();
+  if (!item) return;
+  const tpl = GEAR_CATALOG[item.templateId];
+  if (!tpl) return;
+
+  if (item.enhanceLevel >= 20) {
+    EmberEvents.emit('toast:shown', {
+      message: 'This item is already at maximum +20 PEN!',
+      type: 'info',
+    });
+    return;
+  }
+
+  const nextLv = item.enhanceLevel + 1;
+  const lvCfg = ENHANCEMENT_LEVELS[nextLv];
+  const isWeapon = WEAPON_SLOTS.has(tpl.slot);
+  const stoneKey = isWeapon ? 'blackStoneWeapon' : 'blackStoneArmor';
+  const stoneLabel = isWeapon ? 'Weapon Black Stone' : 'Armor Black Stone';
+
+  if (gameState.currencies[stoneKey] < lvCfg.stones) {
+    EmberEvents.emit('toast:shown', {
+      message: `Need ${lvCfg.stones} ${stoneLabel}(s).`,
+      type: 'error',
+    });
+    return;
+  }
+  if (gameState.currencies.silver < lvCfg.silver) {
+    EmberEvents.emit('toast:shown', {
+      message: `Need ${formatNum(lvCfg.silver)} Silver.`,
+      type: 'error',
+    });
+    return;
+  }
+  if (gameState.currencies.memoryFragments < lvCfg.mem) {
+    EmberEvents.emit('toast:shown', {
+      message: `Need ${lvCfg.mem} Memory Fragment(s).`,
+      type: 'error',
+    });
+    return;
+  }
+
+  gameState.currencies[stoneKey] -= lvCfg.stones;
+  gameState.currencies.silver -= lvCfg.silver;
+  gameState.currencies.memoryFragments -= lvCfg.mem;
+  gameState.stats.totalEnhances += 1;
+
+  const chance = Math.min(0.95, lvCfg.baseChance + gameState.currencies.failstacks * 0.015);
+  const roll = Math.random();
+  const success = roll < chance;
+
+  if (success) {
+    item.enhanceLevel = nextLv;
+    gameState.currencies.failstacks = 0;
+    EmberEvents.emit('toast:shown', {
+      message: `SUCCESS! ${tpl.name} enhanced to ${getEnhanceLabel(nextLv)}!`,
+      type: 'success',
+    });
+    EmberEvents.emit('log:added', {
+      message: `Enhancement Succeeded: ${tpl.name} -> ${getEnhanceLabel(nextLv)}!`,
+      category: 'enhance',
+    });
+  } else {
+    gameState.currencies.failstacks += lvCfg.fsGain;
+    let downgraded = false;
+    if (item.enhanceLevel >= 16) {
+      item.enhanceLevel = Math.max(15, item.enhanceLevel - 1);
+      downgraded = true;
+    }
+    EmberEvents.emit('toast:shown', {
+      message: `FAILED! +${lvCfg.fsGain} Failstacks.${downgraded ? ` Dropped to ${getEnhanceLabel(item.enhanceLevel)}.` : ''}`,
+      type: 'error',
+    });
+    EmberEvents.emit('log:added', {
+      message: `Enhancement Failed on ${tpl.name} (+${lvCfg.fsGain} FS).${downgraded ? ` Downgraded to ${getEnhanceLabel(item.enhanceLevel)}.` : ''}`,
+      category: 'enhance',
+    });
+  }
+
+  EmberEvents.emit('enhance:result', { success, item, levelCfg: lvCfg });
+  EmberEvents.emit('ui:refresh', undefined);
+  saveGame(true);
+}
+
+export function resetClassSkillsFree(): void {
+  const cls = CLASSES_CONFIG[gameState.classId];
+  cls.skills.forEach((sk) => {
+    gameState.skillLevels[sk.id] = sk.seqKey === 'A' && sk.step === 0 ? 1 : 0;
+    gameState.flowUnlocks[sk.id] = false;
+    runtime.skillCooldowns[sk.id] = 0;
+  });
+  Object.keys(gameState.passives || {}).forEach((pid) => {
+    gameState.passives[pid] = 0;
+  });
+  runtime.combo = freshCombo();
+  syncAvailableSp();
+  saveGame(true);
+  EmberEvents.emit('ui:refresh', undefined);
+  EmberEvents.emit('toast:shown', {
+    message: `All ${cls.name} skills, flows, and passives refunded cleanly!`,
+    type: 'info',
+  });
+}
+
+export function claimCurrentQuest(): void {
+  const q = MAIN_QUESTLINE[gameState.questIndex];
+  if (!q) return;
+  if (q.progress() < q.target) {
+    EmberEvents.emit('toast:shown', {
+      message: 'Quest objective is not complete yet.',
+      type: 'error',
+    });
+    return;
+  }
+
+  const rw = q.reward;
+  gameState.currencies.silver += rw.silver;
+  gameState.currencies.blackStoneWeapon += rw.bsW || 0;
+  gameState.currencies.blackStoneArmor += rw.bsA || 0;
+  gameState.currencies.memoryFragments += rw.mem || 0;
+  gameState.totalSp += rw.sp;
+  syncAvailableSp();
+
+  gameState.questIndex += 1;
+  EmberEvents.emit('toast:shown', {
+    message: `Quest Claimed: ${q.title}! +${formatNum(rw.silver)} Silver, +${rw.sp} SP`,
+    type: 'success',
+  });
+  EmberEvents.emit('log:added', {
+    message: `Completed Main Quest: ${q.title} (+${formatNum(rw.silver)} Silver, +${rw.sp} SP).`,
+    category: 'combat',
+  });
+  saveGame(true);
+  EmberEvents.emit('ui:refresh', undefined);
+}
