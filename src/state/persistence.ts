@@ -10,6 +10,10 @@ import {
 import { GEAR_CATALOG } from '../data/gear';
 import {
   MAIN_QUESTLINE,
+  SIDE_QUESTS,
+  isSideQuestCompletedOnce,
+} from '../data/quests';
+import {
   SPOT_IDS,
   TERR_IDS,
   TERRITORIES_CONFIG,
@@ -17,6 +21,7 @@ import {
 import type { GameState, GearInstance, GearSlot, OfflineReport } from '../types/game';
 import {
   calculatePlayerStats,
+  createDefaultPermanentBonuses,
   createDefaultState,
   createGearInstance,
   gameState,
@@ -132,9 +137,22 @@ export function mergeLoadedState(rawLoaded: Partial<GameState> & Record<string, 
     });
   }
 
+  const sideQuestIds = SIDE_QUESTS.map((sq) => sq.id);
+  const rawPerm = rawLoaded.permanentBonuses;
+  const mergedPerm = createDefaultPermanentBonuses();
+  if (rawPerm && typeof rawPerm === 'object') {
+    (Object.keys(mergedPerm) as Array<keyof typeof mergedPerm>).forEach((k) => {
+      if (typeof rawPerm[k] === 'number' && Number.isFinite(rawPerm[k])) {
+        mergedPerm[k] = Math.max(0, rawPerm[k]);
+      }
+    });
+  }
+
   const next: GameState = {
     ...fresh,
     ...rawLoaded,
+    questSchemaVersion: 2,
+    permanentBonuses: mergedPerm,
     currencies: { ...fresh.currencies, ...(rawLoaded.currencies || {}) },
     trashLoot: { ...fresh.trashLoot, ...(rawLoaded.trashLoot || {}) },
     equipped: mergedEquipped,
@@ -147,17 +165,33 @@ export function mergeLoadedState(rawLoaded: Partial<GameState> & Record<string, 
     spotKills: cleanTypedMap(rawLoaded.spotKills, SPOT_IDS, (v) =>
       Math.min(SPOT_BOSS_KILLS, Math.max(0, Math.floor(Number(v) || 0))),
     ),
+    spotTotalKills: cleanTypedMap(rawLoaded.spotTotalKills, SPOT_IDS, (v) =>
+      Math.max(0, Math.floor(Number(v) || 0)),
+    ),
     spotBossCleared: cleanTypedMap(rawLoaded.spotBossCleared, SPOT_IDS, (v) => v === true),
+    spotBossKills: cleanTypedMap(rawLoaded.spotBossKills, SPOT_IDS, (v) =>
+      Math.max(0, Math.floor(Number(v) || 0)),
+    ),
+    unlockedSpots: {
+      bal_1: true,
+      ...cleanTypedMap(rawLoaded.unlockedSpots, SPOT_IDS, (v) => v === true),
+    },
+    sideQuestProgress: cleanTypedMap(rawLoaded.sideQuestProgress, sideQuestIds, (v) =>
+      Math.max(0, Math.floor(Number(v) || 0)),
+    ),
+    sideQuestCompletions: cleanTypedMap(rawLoaded.sideQuestCompletions, sideQuestIds, (v) =>
+      Math.max(0, Math.floor(Number(v) || 0)),
+    ),
+    trackedSideQuestId:
+      typeof rawLoaded.trackedSideQuestId === 'string' && sideQuestIds.includes(rawLoaded.trackedSideQuestId)
+        ? rawLoaded.trackedSideQuestId
+        : null,
     bossDropStreak: cleanTypedMap(rawLoaded.bossDropStreak, TERR_IDS, (v) =>
       Math.min(4, Math.max(0, Math.floor(Number(v) || 0))),
     ),
     stats: { ...fresh.stats, ...(rawLoaded.stats || {}) },
   };
 
-  next.questIndex = Math.min(
-    MAIN_QUESTLINE.length,
-    Math.max(0, Math.floor(Number(next.questIndex) || 0)),
-  );
   if (!CLASSES_CONFIG[next.classId]) next.classId = 'warrior';
   next.unlockedTerritories = Math.min(
     TERRITORIES_CONFIG.length,
@@ -172,6 +206,54 @@ export function mergeLoadedState(rawLoaded: Partial<GameState> & Record<string, 
     tCfg.spots.length - 1,
     Math.max(0, Math.floor(Number(next.spotIndex) || 0)),
   );
+
+  // Migrate pre-overhaul v1 saves gracefully so unlocked zones/spots stay accessible
+  if (!rawLoaded.questSchemaVersion) {
+    for (let ti = 0; ti < next.unlockedTerritories; ti += 1) {
+      const terr = TERRITORIES_CONFIG[ti];
+      if (!terr) continue;
+      terr.spots.forEach((sp, si) => {
+        const prevCleared =
+          ti < next.unlockedTerritories - 1 ||
+          si === 0 ||
+          (next.spotKills[sp.id] || 0) > 0 ||
+          !!next.spotBossCleared[sp.id] ||
+          (ti === next.territoryIndex && si <= next.spotIndex);
+        if (prevCleared) next.unlockedSpots[sp.id] = true;
+        if ((next.spotKills[sp.id] || 0) > (next.spotTotalKills[sp.id] || 0)) {
+          next.spotTotalKills[sp.id] = next.spotKills[sp.id];
+        }
+        if (next.spotBossCleared[sp.id] && !(next.spotBossKills[sp.id] > 0)) {
+          next.spotBossKills[sp.id] = 1;
+        }
+      });
+    }
+    const legacyIdx = Math.max(0, Math.floor(Number(rawLoaded.questIndex) || 0));
+    const actBaseIdx = Math.min(MAIN_QUESTLINE.length, (next.unlockedTerritories - 1) * 6);
+    next.questIndex = legacyIdx >= 14 ? Math.max(24, actBaseIdx) : Math.max(actBaseIdx, Math.min(legacyIdx, MAIN_QUESTLINE.length));
+  }
+
+  next.questIndex = Math.min(
+    MAIN_QUESTLINE.length,
+    Math.max(0, Math.floor(Number(next.questIndex) || 0)),
+  );
+
+  // Ensure every claimed chapter's spot/territory unlocks are reflected
+  for (let i = 0; i < next.questIndex; i += 1) {
+    const mq = MAIN_QUESTLINE[i];
+    if (!mq) continue;
+    if (mq.unlockSpotId) next.unlockedSpots[mq.unlockSpotId] = true;
+    if (mq.unlockTerritoryIdx !== undefined) {
+      next.unlockedTerritories = Math.max(next.unlockedTerritories, Math.min(TERRITORIES_CONFIG.length, mq.unlockTerritoryIdx + 1));
+      const unlockedT = TERRITORIES_CONFIG[mq.unlockTerritoryIdx];
+      if (unlockedT?.spots[0]) next.unlockedSpots[unlockedT.spots[0].id] = true;
+    }
+  }
+  for (let ti = 0; ti < next.unlockedTerritories; ti += 1) {
+    const firstSpot = TERRITORIES_CONFIG[ti]?.spots[0];
+    if (firstSpot) next.unlockedSpots[firstSpot.id] = true;
+  }
+
   if (
     !next.enhanceSelection ||
     (next.enhanceSelection.source === 'inventory' &&
@@ -204,6 +286,25 @@ export function registerOfflineKills(n: number): boolean {
   const prev = gameState.spotKills[s.id] || 0;
   gameState.regionKills[t.id] = (gameState.regionKills[t.id] || 0) + n;
   gameState.spotKills[s.id] = Math.min(SPOT_BOSS_KILLS, prev + n);
+  gameState.spotTotalKills[s.id] = (gameState.spotTotalKills[s.id] || 0) + n;
+
+  SIDE_QUESTS.forEach((sq) => {
+    const minT = sq.unlockReq.minTerritoryIdx ?? 0;
+    if (gameState.unlockedTerritories <= minT) return;
+    if (sq.unlockReq.spotId && !gameState.unlockedSpots[sq.unlockReq.spotId]) return;
+    if (isSideQuestCompletedOnce(sq)) return;
+    if (
+      (sq.objectiveType === 'kills_in_territory' && sq.objectiveTargetId === t.id) ||
+      (sq.objectiveType === 'kills_in_spot' && sq.objectiveTargetId === s.id) ||
+      sq.objectiveType === 'total_kills'
+    ) {
+      gameState.sideQuestProgress[sq.id] = Math.min(
+        sq.target,
+        (gameState.sideQuestProgress[sq.id] || 0) + n,
+      );
+    }
+  });
+
   return prev < SPOT_BOSS_KILLS && prev + n >= SPOT_BOSS_KILLS;
 }
 

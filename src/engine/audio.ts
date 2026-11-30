@@ -269,7 +269,7 @@ export function initAudioSystem(): void {
       const target = e.target as HTMLElement | null;
       const b = target?.closest?.('button,.hx-card,label') as HTMLButtonElement | null;
       if (!b || b.disabled) return;
-      playSfx(b.matches('.hx-cta') ? 'anvil' : b.matches('.hx-tab,.em-btn') ? 'tab' : 'click', 40);
+      playSfx(b.matches('.obs-cta') ? 'anvil' : b.matches('.hx-tab,.cmd-nav-btn,.em-btn') ? 'tab' : 'click', 40);
     },
     true,
   );

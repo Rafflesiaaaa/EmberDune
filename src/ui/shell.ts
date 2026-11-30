@@ -18,56 +18,50 @@ export function mountGameShell(root: HTMLElement): void {
       </div>
     </div>
 
-    <div id="hx-top" aria-label="HUD">
-      <div class="bdo-left">
-        <div class="bdo-frame bdo-pf">
+    <div id="hx-top" aria-label="Top HUD">
+      <header class="hud-topbar">
+        <div class="obs-glass hud-hero-card">
           <div class="hx-who">
             <div id="hud-class-emblem" class="hx-emblem">W</div>
             <div class="hx-who-body">
               <div class="hx-who-row">
                 <span id="hud-class-name" class="hx-name">Warrior</span>
-                <span id="hud-level" class="hx-lv">Lv. 1</span>
+                <span class="hx-meta-dot" aria-hidden="true">&middot;</span>
+                <span id="hud-level" class="hx-lv tabular-nums">Lv. 1</span>
+                <span class="hx-meta-dot" aria-hidden="true">&middot;</span>
                 <span id="hud-spec-badge" class="hx-spec">Pre-56</span>
               </div>
               <div class="hx-exp">
-                <div class="hx-track"><div id="hud-exp-bar" class="hx-fill" style="width:0%"></div></div>
+                <div class="obs-track"><div id="hud-exp-bar" class="obs-fill" style="width:0%"></div></div>
                 <span id="hud-exp-pct" class="hx-pct tabular-nums">0%</span>
               </div>
               <div class="hx-sexp">
                 <span id="hud-skill-lv" class="hx-slv tabular-nums">Sk.1</span>
-                <div class="hx-track"><div id="hud-skexp-bar" class="hx-fill hx-skxp" style="width:0%"></div></div>
+                <div class="obs-track"><div id="hud-skexp-bar" class="obs-fill is-steel" style="width:0%"></div></div>
                 <span id="hud-skexp-pct" class="hx-pct tabular-nums">0%</span>
               </div>
             </div>
           </div>
         </div>
 
-        <div id="quest-tracker-bar" class="hx-quest-bar">
-          <div class="hx-quest-left">
-            <span class="hx-quest-tag">MAIN QUEST</span>
-            <span id="quest-title-text" class="hx-quest-title">First Blood in Balenos</span>
-            <span id="quest-progress-text" class="hx-quest-prog tabular-nums">0 / 10</span>
+        <div class="obs-glass hud-world-strip">
+          <div class="hud-loc-line">
+            <div class="hud-loc-place">
+              <span id="arena-territory-name" class="hx-terr">Balenos</span>
+              <span class="hx-meta-dot" aria-hidden="true">&middot;</span>
+              <span id="arena-spot-name" class="hx-spot">Grass Beetle Plains</span>
+            </div>
+            <div class="hud-loc-stats">
+              <span>Rec GS <strong id="arena-rec-gs" class="tabular-nums">25</strong></span>
+              <span class="hx-meta-dot" aria-hidden="true">&middot;</span>
+              <span>Kills <strong id="arena-spot-kills" class="tabular-nums">0/100</strong></span>
+              <span id="arena-spot-boss-badge"></span>
+              <span class="hx-meta-dot" aria-hidden="true">&middot;</span>
+              <span id="arena-terr-boss-status" class="hx-loc-terr">Terr Boss 0/3</span>
+            </div>
           </div>
-          <div id="quest-desc-text">Defeat 10 monsters across any grinding spot.</div>
-          <div class="hx-quest-right">
-            <span id="quest-reward-text" class="hx-quest-rew">Reward: 1,500 Silver, +2 SP</span>
-            <button id="btn-claim-quest" class="hx-btn" type="button" disabled>Claim</button>
-          </div>
-        </div>
-      </div>
 
-      <div class="bdo-right">
-        <div class="bdo-sys hx-sys">
-          <button id="arena-sp-pill" type="button" title="Open Skills Window (K)">SP: 2</button>
-          <button id="btn-speed-toggle" class="hx-btn hx-speed" type="button" title="Toggle Simulation Speed">1x</button>
-          <button id="btn-sound-toggle" class="hx-btn" type="button" title="Toggle Sound">Audio</button>
-          <button id="btn-dev-workbench" class="hx-btn" type="button" title="Personal Dev Workbench (F9)">Dev</button>
-          <button id="btn-open-settings" class="hx-btn" type="button" title="Settings &amp; Save Vault">Settings</button>
-          <button id="btn-open-menu" class="hx-btn" type="button" title="Return to Title Menu">Menu</button>
-        </div>
-
-        <div class="bdo-frame bdo-res">
-          <div class="hx-res">
+          <div class="hud-res-line">
             <div class="hx-plate" title="Silver">
               <span class="hx-gem hx-coin"></span>
               <span class="hx-lab">Silver</span>
@@ -95,313 +89,304 @@ export function mountGameShell(root: HTMLElement): void {
           </div>
         </div>
 
-        <div class="bdo-frame bdo-loc">
-          <span id="arena-territory-name" class="hx-terr">Balenos</span>
-          <span id="arena-spot-name" class="hx-spot">Western Guard Camp</span>
-          <div class="hx-loc-meta">
-            <span>Rec GS <strong id="arena-rec-gs" class="tabular-nums">25</strong></span>
-            <span>Spot Boss <strong id="arena-spot-kills" class="tabular-nums">0/100</strong></span>
-            <span id="arena-spot-boss-badge"></span>
-          </div>
-          <div id="arena-terr-boss-status" class="hx-loc-terr">Territory Boss: 0/3 Spots</div>
+        <div class="obs-glass hud-sys-bar">
+          <button id="arena-sp-pill" class="obs-btn is-steel" type="button" title="Open Skills (K)">SP: 2</button>
+          <button id="btn-speed-toggle" class="obs-btn is-mono" type="button" title="Toggle Simulation Speed">1x</button>
+          <button id="btn-sound-toggle" class="obs-btn" type="button" title="Toggle Sound">Audio</button>
+          <button id="btn-dev-workbench" class="obs-btn" type="button" title="Personal Dev Workbench (F9)">Dev</button>
+          <button id="btn-open-settings" class="obs-btn" type="button" title="Settings &amp; Save Vault">Settings</button>
+          <button id="btn-open-menu" class="obs-btn" type="button" title="Return to Title Menu">Menu</button>
         </div>
-      </div>
+      </header>
+
+      <aside id="quest-tracker-bar" class="obs-glass hud-quest-rail" aria-label="Quest Tracker">
+        <div class="hud-quest-rail-head">
+          <div class="hud-quest-rail-meta">
+            <span id="quest-chapter-tag" class="hx-quest-tag">Act I &middot; 1/30</span>
+            <span id="quest-rail-ready-pill" class="hx-ready-txt hidden">1 Ready</span>
+          </div>
+          <div class="hud-quest-rail-tools">
+            <button id="btn-open-quests-hud" class="obs-btn is-xs" type="button" title="Open Quest Journal (J)">Journal</button>
+            <button id="btn-toggle-quest-rail" class="obs-btn is-xs" type="button" title="Collapse or expand tracker">Hide</button>
+          </div>
+        </div>
+
+        <div id="quest-rail-body" class="hud-quest-rail-body">
+          <div class="hud-mq-sec">
+            <div class="hx-quest-left">
+              <span id="quest-title-text" class="hx-quest-title">Awakening in the Plains</span>
+              <span id="quest-progress-text" class="hx-quest-prog tabular-nums">0 / 15</span>
+            </div>
+            <div class="obs-track hud-q-bar"><div id="quest-progress-fill" class="obs-fill" style="width:0%"></div></div>
+            <div id="quest-desc-text" class="hud-q-desc">Slay 15 monsters in Grass Beetle Plains</div>
+            <div class="hx-quest-right">
+              <span id="quest-reward-text" class="hx-quest-rew">1,200 Silver &middot; +350 EXP &middot; +2 SP</span>
+              <div class="hx-quest-btns">
+                <button id="btn-travel-quest" class="obs-btn is-xs hidden" type="button" title="Travel to Quest Hunting Ground">Go</button>
+                <button id="btn-claim-quest" class="obs-btn is-xs" type="button" disabled>Active</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="side-quest-mini" class="hx-side-mini">
+            <div class="hx-side-mini-top">
+              <span class="hx-side-kicker">Side</span>
+              <span id="side-quest-title" class="hx-side-title">Velia Hunter's Conditioning</span>
+              <span id="side-quest-prog" class="hx-side-prog tabular-nums">0 / 35</span>
+            </div>
+            <div class="hx-side-mini-bot">
+              <span id="side-quest-rew" class="hx-side-rew">+3 AP &middot; +30 Max HP</span>
+              <div class="hx-quest-btns">
+                <button id="btn-travel-side-quest" class="obs-btn is-xs hidden" type="button" title="Travel to Side Quest Spot">Go</button>
+                <button id="btn-claim-side-quest" class="obs-btn is-xs" type="button" disabled>Trial</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
     </div>
 
     <section id="hx-stage" aria-label="World Stage">
       <div class="hx-view">
         <canvas id="battle-canvas"></canvas>
-
-        <div id="arena-log-widget" class="hx-arena-log" title="Click to expand Adventure Log">
-          <div class="hx-log-bar">
-            <span class="hx-log-tag">LOG</span>
-            <span id="arena-log-preview" class="hx-log-preview">Welcome to Emberdune Chronicles!</span>
-          </div>
-          <div class="hx-log-drawer">
-            <div class="hx-log-controls">
-              <button class="hx-log-fbtn is-on" data-log-filter="all" type="button">All</button>
-              <button class="hx-log-fbtn" data-log-filter="combat" type="button">Combat</button>
-              <button class="hx-log-fbtn" data-log-filter="loot" type="button">Loot</button>
-              <button class="hx-log-fbtn" data-log-filter="enhance" type="button">Enhance</button>
-              <button id="btn-clear-log" class="hx-log-fbtn is-clr" type="button">Clear</button>
-            </div>
-            <div id="arena-log-list" class="hx-log-list"></div>
-          </div>
-        </div>
-
-        <div id="arena-spirit-widget" class="hx-spirit-dock">
-          <button id="btn-spirit-talk" class="hx-spirit-btn animate-spirit" type="button" title="Talk to the Black Spirit">
-            <span id="black-spirit-avatar"></span>
-          </button>
-          <div id="black-spirit-bubble" class="hx-spirit-bubble">
-            <div id="black-spirit-stage-tag" class="hx-spirit-bubble-head">BLACK SPIRIT</div>
-            <div id="black-spirit-text">Hehe... Ready to get stronger?</div>
-          </div>
-        </div>
-
-        <button id="arena-summon-boss-btn" class="hx-boss hx-boss-alarm hidden" type="button">Summon Spot Boss</button>
-        <button id="arena-summon-terr-btn" class="hx-boss hx-boss-alarm hidden" type="button">Summon Territory Boss</button>
-
-        <div class="hx-dock">
-          <div id="arena-buffs-strip" class="hx-buffs"></div>
-          <div class="hx-combo-wrap">
-            <div class="hx-combo-meta">
-              <span id="arena-seq-badge" class="hx-seq-pill">SEQ A</span>
-              <span id="arena-flow-badge" class="hx-flow-pill">FLOW x1.00</span>
-            </div>
-            <div id="arena-chain-slots" class="hx-chain-slots"></div>
-          </div>
-          <div class="hx-vitals">
-            <div class="hx-vrow">
-              <span class="hx-vlab">HP</span>
-              <div class="hx-track"><div id="arena-hp-bar" class="hx-fill hx-hp" style="width:100%"></div></div>
-              <span id="arena-hp-text" class="hx-vnum tabular-nums">320 / 320</span>
-            </div>
-            <div class="hx-vrow">
-              <span id="arena-res-label" class="hx-vlab">SP</span>
-              <div class="hx-track"><div id="arena-res-bar" class="hx-fill hx-wp" style="width:100%"></div></div>
-              <span id="arena-res-text" class="hx-vnum tabular-nums">100 / 100</span>
-            </div>
-          </div>
-        </div>
       </div>
     </section>
 
     <div id="toast-container" aria-live="polite"></div>
 
     <main>
-      <section id="tab-character" class="bdo-win" data-win="character" hidden>
-        <div class="bdo-win-title">
-          <span>CHARACTER PROFILE (C)</span>
-          <button class="bdo-win-close" data-win-close="character" type="button" aria-label="Close Character">&times;</button>
-        </div>
-        <div class="bdo-win-body hx-char-grid">
-          <div class="hx-char-col">
-            <div class="bdo-frame">
-              <div class="hx-head">
-                <h2>Hero &amp; Black Spirit</h2>
-                <button id="btn-open-class-modal" class="hx-btn hx-sm" type="button">Switch Class</button>
-              </div>
-              <div class="hx-body">
-                <div class="hx-hero-box">
-                  <div class="hx-hero-stage">
-                    <canvas id="char-hero-canvas" width="84" height="96"></canvas>
-                    <span id="char-spirit-preview"></span>
+      <div id="cmd-drawer-backdrop" class="cmd-backdrop" hidden role="dialog" aria-modal="true" aria-label="Adventure Command Drawer">
+        <div id="cmd-drawer" class="obs-surface cmd-drawer">
+          <header class="cmd-header">
+            <nav class="cmd-nav" aria-label="Drawer Sections">
+              <button class="cmd-nav-btn" data-drawer-tab="character" type="button">Character <span class="cmd-key">C</span></button>
+              <button class="cmd-nav-btn" data-drawer-tab="inventory" type="button">Gear &amp; Anvil <span class="cmd-key">I</span></button>
+              <button class="cmd-nav-btn" data-drawer-tab="worldmap" type="button">World Map <span class="cmd-key">M</span></button>
+              <button class="cmd-nav-btn" data-drawer-tab="skills" type="button">Skills <span class="cmd-key">K</span></button>
+              <button class="cmd-nav-btn" data-drawer-tab="quests" type="button">Quests <span class="cmd-key">J</span></button>
+            </nav>
+            <button id="btn-close-cmd-drawer" class="obs-close" type="button" aria-label="Close Command Drawer">&times;</button>
+          </header>
+
+          <div class="cmd-body">
+            <section id="tab-character" class="cmd-pane hx-char-grid" data-win="character" hidden>
+              <div class="hx-char-col">
+                <div class="obs-card">
+                  <div class="obs-card-head">
+                    <h2>Hero &amp; Black Spirit</h2>
+                    <button id="btn-open-class-modal" class="obs-btn is-sm" type="button">Switch Class</button>
                   </div>
-                  <div class="hx-hero-info">
-                    <div id="char-class-title">Warrior (Lv. 1)</div>
-                    <div id="char-spirit-stage" class="hx-dim">Stage I: Infant Shadow</div>
-                    <div id="char-rotation-summary">Rotation: Standard Sequence A/B/C</div>
+                  <div class="obs-card-body">
+                    <div class="hx-hero-box">
+                      <div class="hx-hero-stage">
+                        <canvas id="char-hero-canvas" width="84" height="96"></canvas>
+                        <span id="char-spirit-preview"></span>
+                      </div>
+                      <div class="hx-hero-info">
+                        <div id="char-class-title">Warrior (Lv. 1)</div>
+                        <div id="char-spirit-stage" class="obs-muted">Stage I: Infant Shadow</div>
+                        <div id="char-rotation-summary">Rotation: Standard Sequence A/B/C</div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="obs-card">
+                  <div class="obs-card-head"><h2>Lv. 56 Specialization</h2></div>
+                  <div id="char-spec-panel" class="obs-card-body"></div>
+                </div>
+              </div>
+
+              <div class="hx-char-col">
+                <div class="obs-card">
+                  <div class="obs-card-head"><h2>Combat Attributes</h2></div>
+                  <div class="obs-card-body">
+                    <div id="char-stats-grid" class="hx-stat-grid"></div>
+                  </div>
+                </div>
+
+                <div class="obs-card">
+                  <div class="obs-card-head"><h2>Equipped Gear</h2></div>
+                  <div class="obs-card-body">
+                    <div id="char-loadout-grid" class="hx-loadout-grid"></div>
+                  </div>
+                </div>
+
+                <div class="obs-card">
+                  <div class="obs-card-head"><h2>Adventure Chronicle</h2></div>
+                  <div class="obs-card-body">
+                    <div id="char-chronicle-grid" class="hx-chron-grid"></div>
                   </div>
                 </div>
               </div>
-            </div>
+            </section>
 
-            <div class="bdo-frame">
-              <div class="hx-head"><h2>Combat Attributes</h2></div>
-              <div class="hx-body">
-                <div id="char-stats-grid" class="hx-stat-grid"></div>
-              </div>
-            </div>
-
-            <div class="bdo-frame">
-              <div class="hx-head"><h2>Lv. 56 Specialization</h2></div>
-              <div id="char-spec-panel" class="hx-body"></div>
-            </div>
-          </div>
-
-          <div class="hx-char-col">
-            <div class="bdo-frame">
-              <div class="hx-head"><h2>Equipped Gear</h2></div>
-              <div class="hx-body">
-                <div id="char-loadout-grid" class="hx-loadout-grid"></div>
-              </div>
-            </div>
-
-            <div class="bdo-frame">
-              <div class="hx-head"><h2>Adventure Chronicle</h2></div>
-              <div class="hx-body">
-                <div id="char-chronicle-grid" class="hx-chron-grid"></div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section id="tab-inventory" class="bdo-win" data-win="inventory" hidden>
-        <div class="bdo-win-title">
-          <span>INVENTORY &amp; BLACK SPIRIT ANVIL (I)</span>
-          <button class="bdo-win-close" data-win-close="inventory" type="button" aria-label="Close Inventory">&times;</button>
-        </div>
-        <div class="bdo-win-body hx-gear">
-          <div class="hx-panel">
-            <div class="hx-head"><h2>Equipped Gear (Click to Enhance)</h2></div>
-            <div class="hx-body">
-              <div id="equipped-gear-grid" class="hx-eqgrid"></div>
-            </div>
-          </div>
-
-          <div id="anvil-card" class="hx-panel hx-anvil">
-            <div class="hx-head">
-              <h2>Enhancement Anvil</h2>
-              <span id="anvil-fs-badge" class="hx-enh hx-fsmini tabular-nums">FS +0</span>
-            </div>
-            <div class="hx-body hx-anvil-body">
-              <div id="enhance-target-box" class="hx-well"></div>
-              <div id="anvil-preview-box" class="hx-preview"></div>
-              <button id="btn-enhance-now" class="hx-cta" type="button">ENHANCE GEAR</button>
-              <div id="anvil-max-notice" class="hx-max hidden">Maximum PEN (+20) Reached!</div>
-            </div>
-          </div>
-
-          <div class="hx-panel">
-            <div class="hx-head">
-              <h2>Bag &amp; Loot</h2>
-              <span id="bag-count-label" class="hx-dim tabular-nums">0 / 60</span>
-            </div>
-            <div class="hx-body">
-              <div id="trash-loot-bar" class="hx-trash">
-                <div>
-                  Trash Loot: <strong id="trash-count-text" class="tabular-nums">0</strong>
-                  (<strong id="trash-val-text" class="tabular-nums">0</strong> Silver)
+            <section id="tab-inventory" class="cmd-pane hx-gear" data-win="inventory" hidden>
+              <div class="obs-card hx-gear-eq">
+                <div class="obs-card-head">
+                  <h2>Equipped Gear</h2>
+                  <span class="obs-muted">Select slot to enhance</span>
                 </div>
-                <div class="hx-trash-act">
-                  <label class="hx-check">
-                    <input id="chk-auto-sell" type="checkbox" checked />
-                    <span>Auto-Sell</span>
-                  </label>
-                  <button id="btn-sell-trash" class="hx-btn hx-sm" type="button">Sell All</button>
+                <div class="obs-card-body">
+                  <div id="equipped-gear-grid" class="hx-eqgrid"></div>
                 </div>
               </div>
-              <div id="inventory-bag-grid" class="hx-bag"></div>
-            </div>
+
+              <div class="obs-card hx-gear-bag">
+                <div class="obs-card-head">
+                  <h2>Bag &amp; Loot</h2>
+                  <span id="bag-count-label" class="obs-muted tabular-nums">0 / 60</span>
+                </div>
+                <div class="obs-card-body">
+                  <div id="trash-loot-bar" class="hx-trash">
+                    <div>
+                      Trash Loot: <strong id="trash-count-text" class="tabular-nums">0</strong>
+                      <span class="obs-muted">(<strong id="trash-val-text" class="tabular-nums">0</strong> Silver)</span>
+                    </div>
+                    <div class="hx-trash-act">
+                      <label class="hx-check">
+                        <input id="chk-auto-sell" type="checkbox" checked />
+                        <span>Auto-Sell</span>
+                      </label>
+                      <button id="btn-sell-trash" class="obs-btn is-sm" type="button">Sell All</button>
+                    </div>
+                  </div>
+                  <div id="inventory-bag-grid" class="hx-bag"></div>
+                </div>
+              </div>
+
+              <div id="anvil-card" class="obs-card hx-anvil">
+                <div class="obs-card-head">
+                  <h2>Black Spirit Anvil</h2>
+                  <span id="anvil-fs-badge" class="obs-fs-val tabular-nums">FS +0</span>
+                </div>
+                <div class="obs-card-body hx-anvil-body">
+                  <div id="enhance-target-box" class="obs-well"></div>
+                  <div id="anvil-preview-box" class="hx-preview"></div>
+                  <button id="btn-enhance-now" class="obs-cta" type="button">Enhance Gear</button>
+                  <div id="anvil-max-notice" class="hx-max hidden">Maximum PEN (+20) Reached</div>
+                </div>
+              </div>
+            </section>
+
+            <section id="tab-worldmap" class="cmd-pane hx-map-wrap" data-win="worldmap" hidden>
+              <div id="territory-tabs-row" class="hx-terr-tabs"></div>
+              <div id="worldmap-terr-header" class="obs-card"></div>
+              <div id="worldmap-rift-box" class="hx-rift-box"></div>
+              <div id="worldmap-spots-grid" class="hx-spots-grid"></div>
+            </section>
+
+            <section id="tab-skills" class="cmd-pane st-wrap" data-win="skills" hidden>
+              <div id="skills-sp-header" class="st-top-bar"></div>
+              <div id="skills-exp-card" class="st-sexp-card"></div>
+              <div id="skills-filter-bar" class="st-filters"></div>
+              <div id="skills-sequences-container"></div>
+            </section>
+
+            <section id="tab-quests" class="cmd-pane qj-wrap" data-win="quests" hidden>
+              <div id="quests-window-body" class="qj-inner"></div>
+            </section>
           </div>
         </div>
-      </section>
-
-      <section id="tab-worldmap" class="bdo-win" data-win="worldmap" hidden>
-        <div class="bdo-win-title">
-          <span>WORLD MAP &amp; DARK RIFTS (M)</span>
-          <button class="bdo-win-close" data-win-close="worldmap" type="button" aria-label="Close World Map">&times;</button>
-        </div>
-        <div class="bdo-win-body hx-map-wrap">
-          <div id="territory-tabs-row" class="hx-terr-tabs"></div>
-          <div id="worldmap-terr-header" class="bdo-frame"></div>
-          <div id="worldmap-rift-box" class="hx-rift-box"></div>
-          <div id="worldmap-spots-grid" class="hx-spots-grid"></div>
-        </div>
-      </section>
-
-      <section id="tab-skills" class="bdo-win" data-win="skills" hidden>
-        <div class="bdo-win-title">
-          <span>SKILL SEQUENCES &amp; PASSIVES (K)</span>
-          <button class="bdo-win-close" data-win-close="skills" type="button" aria-label="Close Skills">&times;</button>
-        </div>
-        <div class="bdo-win-body st-wrap">
-          <div id="skills-sp-header" class="hx-row" style="margin-bottom:10px;align-items:center;flex-wrap:wrap"></div>
-          <div id="skills-exp-card" class="st-sexp-card"></div>
-          <div id="skills-filter-bar" class="st-filters"></div>
-          <div id="skills-sequences-container"></div>
-        </div>
-      </section>
+      </div>
     </main>
 
-    <div id="modal-class-select" class="hx-modal-backdrop hidden" role="dialog" aria-modal="true">
-      <div class="bdo-frame hx-modal-card" style="max-width:840px">
-        <div class="hx-head">
+    <div id="modal-class-select" class="obs-modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="obs-surface obs-modal-card" style="max-width:860px">
+        <div class="obs-modal-head">
           <h2>Choose Your Adventurer Class</h2>
-          <button id="btn-close-class-modal" class="bdo-win-close" type="button" aria-label="Close">&times;</button>
+          <button id="btn-close-class-modal" class="obs-close" type="button" aria-label="Close">&times;</button>
         </div>
-        <div class="hx-body">
-          <p class="hx-dim" style="margin:0 0 12px">Progress, gear, level, and total Skill Points are shared across all classes. Skills auto-adjust cleanly.</p>
+        <div class="obs-modal-body">
+          <p class="obs-muted" style="margin:0 0 14px">Progress, gear, level, and total Skill Points are shared across all classes. Skills auto-adjust cleanly.</p>
           <div id="class-select-grid" class="hx-class-grid"></div>
         </div>
       </div>
     </div>
 
-    <div id="modal-offline" class="hx-modal-backdrop hidden" role="dialog" aria-modal="true">
-      <div class="bdo-frame hx-modal-card" style="max-width:460px">
-        <div class="hx-head"><h2>Welcome Back, Adventurer</h2></div>
-        <div class="hx-body">
-          <div id="offline-report-body" style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px;font-size:13px"></div>
-          <button id="btn-claim-offline" class="hx-cta hx-wide" type="button">CLAIM AFK REWARDS</button>
+    <div id="modal-offline" class="obs-modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="obs-surface obs-modal-card" style="max-width:480px">
+        <div class="obs-modal-head"><h2>Welcome Back, Adventurer</h2></div>
+        <div class="obs-modal-body">
+          <div id="offline-report-body" style="display:flex;flex-direction:column;gap:10px;margin-bottom:16px;font-size:13px"></div>
+          <button id="btn-claim-offline" class="obs-cta is-wide" type="button">Claim AFK Rewards</button>
         </div>
       </div>
     </div>
 
-    <div id="modal-settings" class="hx-modal-backdrop hidden" role="dialog" aria-modal="true">
-      <div class="bdo-frame hx-modal-card" style="max-width:560px">
-        <div class="hx-head">
+    <div id="modal-settings" class="obs-modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="obs-surface obs-modal-card" style="max-width:580px">
+        <div class="obs-modal-head">
           <h2>Settings &amp; Save Vault</h2>
-          <button id="btn-close-settings" class="bdo-win-close" type="button" aria-label="Close">&times;</button>
+          <button id="btn-close-settings" class="obs-close" type="button" aria-label="Close">&times;</button>
         </div>
-        <div class="hx-body" style="display:flex;flex-direction:column;gap:14px;font-size:13px">
-          <div class="hx-well" style="display:flex;flex-direction:column;gap:10px">
-            <div class="hx-row" style="align-items:center">
+        <div class="obs-modal-body" style="display:flex;flex-direction:column;gap:14px;font-size:13px">
+          <div class="obs-well" style="display:flex;flex-direction:column;gap:10px">
+            <div class="obs-row-between">
               <span>Simulation Speed</span>
               <div style="display:flex;gap:6px">
-                <button class="hx-btn hx-sm" data-set-speed="1" type="button">1x</button>
-                <button class="hx-btn hx-sm" data-set-speed="2" type="button">2x</button>
-                <button class="hx-btn hx-sm" data-set-speed="4" type="button">4x</button>
+                <button class="obs-btn is-sm" data-set-speed="1" type="button">1x</button>
+                <button class="obs-btn is-sm" data-set-speed="2" type="button">2x</button>
+                <button class="obs-btn is-sm" data-set-speed="4" type="button">4x</button>
               </div>
             </div>
-            <div class="hx-row" style="align-items:center">
+            <div class="obs-row-between">
               <span>Auto-Summon Ready Spot Boss</span>
               <label class="hx-check">
                 <input id="chk-auto-spot-boss" type="checkbox" checked />
                 <span>Enabled</span>
               </label>
             </div>
-            <div class="hx-row" style="align-items:center">
+            <div class="obs-row-between">
               <span>Audio (BGM &amp; SFX)</span>
               <div style="display:flex;gap:6px">
-                <button id="btn-set-music" class="hx-btn hx-sm" type="button">Music: On</button>
-                <button id="btn-set-sfx" class="hx-btn hx-sm" type="button">SFX: On</button>
+                <button id="btn-set-music" class="obs-btn is-sm" type="button">Music: On</button>
+                <button id="btn-set-sfx" class="obs-btn is-sm" type="button">SFX: On</button>
               </div>
             </div>
-            <div class="hx-row" style="align-items:center">
-              <span>Personal Experimentation Tools</span>
-              <button id="btn-open-dev-from-settings" class="hx-btn hx-sm" type="button">Open Dev Workbench (F9)</button>
+            <div class="obs-row-between">
+              <span>Developer Tools</span>
+              <button id="btn-open-dev-from-settings" class="obs-btn is-sm" type="button">Open Workbench (F9)</button>
             </div>
           </div>
 
-          <div class="hx-well" style="display:flex;flex-direction:column;gap:8px">
-            <strong style="color:var(--bdo-gold-hi);font-family:var(--bdo-display)">SAVE VAULT (JSON &amp; FOLDER BACKUP)</strong>
+          <div class="obs-well" style="display:flex;flex-direction:column;gap:8px">
+            <strong class="obs-sec-label">Save Vault (JSON &amp; Folder Backup)</strong>
             <div style="display:flex;flex-wrap:wrap;gap:8px">
-              <button id="btn-save-now" class="hx-btn hx-sm" type="button">Save Now</button>
-              <button id="btn-download-json" class="hx-btn hx-sm" type="button">Download .json</button>
-              <button id="btn-import-json-trigger" class="hx-btn hx-sm" type="button">Import .json File</button>
+              <button id="btn-save-now" class="obs-btn is-sm" type="button">Save Now</button>
+              <button id="btn-download-json" class="obs-btn is-sm" type="button">Download .json</button>
+              <button id="btn-import-json-trigger" class="obs-btn is-sm" type="button">Import .json File</button>
               <input id="input-import-json" type="file" accept=".json,application/json" class="hidden" />
             </div>
-            <div id="vault-folder-row" class="hx-row" style="align-items:center;margin-top:4px;flex-wrap:wrap">
-              <span id="vault-folder-status" class="hx-dim">Folder Auto-Backup: Not connected</span>
+            <div id="vault-folder-row" class="obs-row-between" style="margin-top:4px;flex-wrap:wrap">
+              <span id="vault-folder-status" class="obs-muted">Folder Auto-Backup: Not connected</span>
               <div style="display:flex;gap:6px">
-                <button id="btn-pick-backup-folder" class="hx-btn hx-sm" type="button">Connect Folder</button>
-                <button id="btn-write-backup-now" class="hx-btn hx-sm hidden" type="button">Snapshot Now</button>
-                <button id="btn-disconnect-backup" class="hx-btn hx-sm hidden" type="button">Disconnect</button>
+                <button id="btn-pick-backup-folder" class="obs-btn is-sm" type="button">Connect Folder</button>
+                <button id="btn-write-backup-now" class="obs-btn is-sm hidden" type="button">Snapshot Now</button>
+                <button id="btn-disconnect-backup" class="obs-btn is-sm hidden" type="button">Disconnect</button>
               </div>
             </div>
           </div>
 
-          <div class="hx-well" style="display:flex;flex-direction:column;gap:8px">
-            <strong style="color:var(--bdo-gold-hi);font-family:var(--bdo-display)">BASE64 / TEXT TRANSFER</strong>
-            <textarea id="settings-save-textarea" class="hx-input" rows="3" placeholder="Paste Base64 save string or JSON here..."></textarea>
+          <div class="obs-well" style="display:flex;flex-direction:column;gap:8px">
+            <strong class="obs-sec-label">Text Transfer (Base64 / JSON)</strong>
+            <textarea id="settings-save-textarea" class="obs-input" rows="3" placeholder="Paste Base64 save string or JSON here..."></textarea>
             <div style="display:flex;flex-wrap:wrap;gap:8px">
-              <button id="btn-export-save" class="hx-btn hx-sm" type="button">Export &amp; Copy</button>
-              <button id="btn-import-save" class="hx-btn hx-sm" type="button">Load Text</button>
+              <button id="btn-export-save" class="obs-btn is-sm" type="button">Export &amp; Copy</button>
+              <button id="btn-import-save" class="obs-btn is-sm" type="button">Load Text</button>
             </div>
           </div>
 
-          <div class="hx-well" style="display:flex;flex-direction:column;gap:8px;border-left:2px solid var(--bdo-ember)">
-            <div class="hx-row" style="align-items:center">
-              <span class="hx-dim">Reset all local progress back to Lv.1</span>
-              <button id="btn-hard-reset-init" class="hx-btn hx-sm" style="color:var(--bdo-ember-hi)" type="button">Hard Reset</button>
+          <div class="obs-well obs-danger-well" style="display:flex;flex-direction:column;gap:8px">
+            <div class="obs-row-between">
+              <span class="obs-muted">Reset all local progress back to Lv.1</span>
+              <button id="btn-hard-reset-init" class="obs-btn is-sm is-danger" type="button">Hard Reset</button>
             </div>
-            <div id="hard-reset-confirm-row" class="hx-row hidden" style="align-items:center;gap:8px">
-              <span style="color:var(--bdo-ember-hi);font-weight:700">Confirm permanent erase?</span>
+            <div id="hard-reset-confirm-row" class="obs-row-between hidden" style="gap:8px">
+              <span class="obs-danger-txt">Confirm permanent erase?</span>
               <div style="display:flex;gap:6px">
-                <button id="btn-hard-reset-confirm" class="hx-btn hx-sm" style="background:var(--bdo-ember);color:#fff" type="button">Erase All</button>
-                <button id="btn-hard-reset-cancel" class="hx-btn hx-sm" type="button">Cancel</button>
+                <button id="btn-hard-reset-confirm" class="obs-btn is-sm is-danger-fill" type="button">Erase All</button>
+                <button id="btn-hard-reset-cancel" class="obs-btn is-sm" type="button">Cancel</button>
               </div>
             </div>
           </div>
@@ -409,31 +394,99 @@ export function mountGameShell(root: HTMLElement): void {
       </div>
     </div>
 
-    <aside id="dev-workbench-drawer" hidden aria-label="Personal Dev Workbench">
-      <div class="bdo-win-title">
-        <span>PERSONAL DEV WORKBENCH (F9)</span>
-        <button id="btn-close-dev-workbench" class="bdo-win-close" type="button" aria-label="Close Dev Workbench">&times;</button>
+    <aside id="dev-workbench-drawer" class="obs-surface" hidden aria-label="Personal Dev Workbench">
+      <div class="obs-modal-head">
+        <h2>Dev Workbench (F9)</h2>
+        <button id="btn-close-dev-workbench" class="obs-close" type="button" aria-label="Close Dev Workbench">&times;</button>
       </div>
       <div id="dev-workbench-body" class="dev-body"></div>
     </aside>
 
-    <nav id="hx-bottom-nav" aria-label="Game Windows">
-      <div class="hx-tabs">
-        <button class="hx-tab" data-tab-btn="character" type="button">
-          Char <span class="bdo-key">C</span>
-        </button>
-        <button class="hx-tab" data-tab-btn="inventory" type="button">
-          Gear <span class="bdo-key">I</span>
-        </button>
-        <button class="hx-tab" data-tab-btn="worldmap" type="button">
-          Map <span class="bdo-key">M</span>
-        </button>
-        <button class="hx-tab" data-tab-btn="skills" type="button">
-          Skills <span id="badge-sp-nav" class="hx-badge hidden">SP</span>
-          <span id="dot-awakening-nav" class="hx-dot hidden"></span>
-          <span class="bdo-key">K</span>
-        </button>
+    <footer id="hx-bottom-nav" aria-label="Bottom Command Deck">
+      <div class="hud-bottom-grid">
+        <div class="hud-bot-left">
+          <div id="arena-spirit-widget" class="hx-spirit-dock">
+            <button id="btn-spirit-talk" class="hx-spirit-btn animate-spirit" type="button" title="Talk to the Black Spirit">
+              <span id="black-spirit-avatar"></span>
+            </button>
+            <div id="black-spirit-bubble" class="obs-glass hx-spirit-bubble">
+              <div id="black-spirit-stage-tag" class="hx-spirit-bubble-head">Black Spirit</div>
+              <div id="black-spirit-text">Hehe... Ready to get stronger?</div>
+            </div>
+          </div>
+
+          <div id="arena-log-widget" class="obs-glass hx-arena-log" title="Click to expand Adventure Log">
+            <div class="hx-log-bar">
+              <span class="hx-log-tag">Log</span>
+              <span id="arena-log-preview" class="hx-log-preview">Welcome to Emberdune Chronicles!</span>
+            </div>
+            <div class="obs-surface hx-log-drawer">
+              <div class="hx-log-controls">
+                <button class="obs-seg-btn is-on" data-log-filter="all" type="button">All</button>
+                <button class="obs-seg-btn" data-log-filter="combat" type="button">Combat</button>
+                <button class="obs-seg-btn" data-log-filter="loot" type="button">Loot</button>
+                <button class="obs-seg-btn" data-log-filter="enhance" type="button">Enhance</button>
+                <button id="btn-clear-log" class="obs-seg-btn is-clr" type="button">Clear</button>
+              </div>
+              <div id="arena-log-list" class="hx-log-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="hud-bot-center">
+          <div class="hud-boss-stack">
+            <button id="arena-summon-terr-btn" class="obs-boss hidden" type="button">Summon Territory Boss</button>
+            <button id="arena-summon-boss-btn" class="obs-boss hidden" type="button">Summon Spot Boss</button>
+          </div>
+          <div class="obs-glass hx-dock">
+            <div id="arena-buffs-strip" class="hx-buffs"></div>
+            <div class="hx-combo-wrap">
+              <div class="hx-combo-meta">
+                <span id="arena-seq-badge" class="hx-seq-pill">SEQ A</span>
+                <span id="arena-flow-badge" class="hx-flow-pill">FLOW x1.00</span>
+              </div>
+              <div id="arena-chain-slots" class="hx-chain-slots"></div>
+            </div>
+            <div class="hx-vitals">
+              <div class="hx-vrow">
+                <span class="hx-vlab">HP</span>
+                <div class="obs-track"><div id="arena-hp-bar" class="obs-fill is-hp" style="width:100%"></div></div>
+                <span id="arena-hp-text" class="hx-vnum tabular-nums">320 / 320</span>
+              </div>
+              <div class="hx-vrow">
+                <span id="arena-res-label" class="hx-vlab is-res">SP</span>
+                <div class="obs-track"><div id="arena-res-bar" class="obs-fill is-steel" style="width:100%"></div></div>
+                <span id="arena-res-text" class="hx-vnum tabular-nums">100 / 100</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <nav class="hud-bot-right" aria-label="Game Windows">
+          <div class="obs-glass hx-tabs">
+            <button class="hx-tab" data-tab-btn="character" type="button">
+              <span>Char</span><span class="bdo-key">C</span>
+            </button>
+            <button class="hx-tab" data-tab-btn="inventory" type="button">
+              <span>Gear</span><span class="bdo-key">I</span>
+            </button>
+            <button class="hx-tab" data-tab-btn="worldmap" type="button">
+              <span>Map</span><span class="bdo-key">M</span>
+            </button>
+            <button class="hx-tab" data-tab-btn="skills" type="button">
+              <span>Skills</span>
+              <span id="badge-sp-nav" class="hx-nav-count hidden">2</span>
+              <span id="dot-awakening-nav" class="hx-dot hidden"></span>
+              <span class="bdo-key">K</span>
+            </button>
+            <button class="hx-tab" data-tab-btn="quests" type="button">
+              <span>Quests</span>
+              <span id="badge-quest-nav" class="hx-nav-count hidden">1</span>
+              <span class="bdo-key">J</span>
+            </button>
+          </div>
+        </nav>
       </div>
-    </nav>
+    </footer>
   `;
 }

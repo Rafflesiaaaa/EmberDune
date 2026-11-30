@@ -13,6 +13,14 @@ import {
 } from '../data/gear';
 import {
   MAIN_QUESTLINE,
+  SIDE_QUESTS,
+  SIDE_QUEST_MAP,
+  formatPermStatsList,
+  isSideQuestCompletedOnce,
+  isSideQuestReady,
+  isSideQuestUnlocked,
+} from '../data/quests';
+import {
   TERRITORIES_CONFIG,
   terrById,
 } from '../data/world';
@@ -35,8 +43,10 @@ import type {
   ClassConfig,
   EnemyEntity,
   PlayerStats,
+  QuestReward,
   RoamEnemy,
   SequenceKey,
+  SideQuestObjectiveType,
   SkillConfig,
   TerritoryConfig,
   VfxCastContext,
@@ -90,12 +100,42 @@ export function registerCombatWorldBridge(bridge: CombatWorldBridge): void {
   worldBridge = bridge;
 }
 
+export function recordSideQuestProgress(
+  objectiveType: SideQuestObjectiveType,
+  amount: number,
+  targetId?: string,
+): void {
+  if (amount <= 0) return;
+  for (const sq of SIDE_QUESTS) {
+    if (sq.objectiveType !== objectiveType) continue;
+    if (sq.objectiveTargetId && sq.objectiveTargetId !== targetId) continue;
+    if (!isSideQuestUnlocked(sq) || isSideQuestCompletedOnce(sq)) continue;
+
+    const prev = gameState.sideQuestProgress[sq.id] || 0;
+    if (prev >= sq.target) continue;
+    const next = Math.min(sq.target, prev + amount);
+    gameState.sideQuestProgress[sq.id] = next;
+    if (prev < sq.target && next >= sq.target) {
+      EmberEvents.emit('toast:shown', {
+        message: `Side Quest Ready: ${sq.title}! Open Quests (J) or click Claim.`,
+        type: 'success',
+      });
+    }
+  }
+}
+
 export function registerKills(n: number): void {
   const t = curTerr();
   const s = curSpotCfg();
   const prev = gameState.spotKills[s.id] || 0;
   gameState.regionKills[t.id] = (gameState.regionKills[t.id] || 0) + n;
   gameState.spotKills[s.id] = Math.min(SPOT_BOSS_KILLS, prev + n);
+  gameState.spotTotalKills[s.id] = (gameState.spotTotalKills[s.id] || 0) + n;
+
+  recordSideQuestProgress('kills_in_territory', n, t.id);
+  recordSideQuestProgress('kills_in_spot', n, s.id);
+  recordSideQuestProgress('total_kills', n);
+
   if (prev < SPOT_BOSS_KILLS && prev + n >= SPOT_BOSS_KILLS) {
     EmberEvents.emit('toast:shown', {
       message: `${s.name} Boss unlocked (${s.sb.name})! Open World Map or press the Boss button.`,
@@ -115,6 +155,7 @@ export function spotBossRewards(enemy: EnemyEntity, territory: TerritoryConfig):
 
   const firstClear = !gameState.spotBossCleared[spot.id];
   gameState.spotBossCleared[spot.id] = true;
+  gameState.spotBossKills[spot.id] = (gameState.spotBossKills[spot.id] || 0) + 1;
   const sb = spot.sb;
 
   gameState.currencies.silver += sb.silver;
@@ -125,6 +166,7 @@ export function spotBossRewards(enemy: EnemyEntity, territory: TerritoryConfig):
   grantPlayerExp(sb.exp);
   grantSkillExp(Math.round(sb.exp * 0.9));
   gameState.stats.totalBossKills += 1;
+  recordSideQuestProgress('spot_bosses', 1, territory.id);
 
   if (spot.drops.length && Math.random() < 0.45 && gameState.inventory.length < 60) {
     const tid = spot.drops[Math.floor(Math.random() * spot.drops.length)];
@@ -214,16 +256,17 @@ export function handleEnemyDefeated(enemy: EnemyEntity): void {
       });
     }
 
-    if (tIdx + 1 < TERRITORIES_CONFIG.length && gameState.unlockedTerritories <= tIdx + 1) {
-      gameState.unlockedTerritories = tIdx + 2;
-      const nextTerr = TERRITORIES_CONFIG[tIdx + 1];
+    recordSideQuestProgress('terr_bosses', 1, territory.id);
+
+    const activeMq = MAIN_QUESTLINE[gameState.questIndex];
+    if (
+      activeMq &&
+      activeMq.unlockTerritoryIdx === tIdx + 1 &&
+      activeMq.progress() >= activeMq.target
+    ) {
       EmberEvents.emit('toast:shown', {
-        message: `New Territory Unlocked: ${nextTerr.name}!`,
+        message: `Main Quest Ready: Claim "${activeMq.title}" to unlock ${TERRITORIES_CONFIG[tIdx + 1].name}!`,
         type: 'success',
-      });
-      EmberEvents.emit('log:added', {
-        message: `Unlocked ${nextTerr.name} after defeating ${territory.boss.name}.`,
-        category: 'combat',
       });
     }
 
@@ -246,7 +289,7 @@ export function handleEnemyDefeated(enemy: EnemyEntity): void {
 
   // Regular / Elite enemy
   const spot = curSpotCfg();
-  const eliteMult = enemy.scale > 1.05 ? 1.8 : 1.0;
+  const eliteMult = enemy.isElite ?? enemy.scale > 1.18 ? 1.8 : 1.0;
 
   registerKills(1);
   gameState.stats.totalKills += 1;
@@ -628,6 +671,7 @@ export function executeEnhancement(): void {
   gameState.currencies.silver -= lvCfg.silver;
   gameState.currencies.memoryFragments -= lvCfg.mem;
   gameState.stats.totalEnhances += 1;
+  recordSideQuestProgress('enhances', 1);
 
   const chance = Math.min(0.95, lvCfg.baseChance + gameState.currencies.failstacks * 0.015);
   const roll = Math.random();
@@ -686,32 +730,170 @@ export function resetClassSkillsFree(): void {
   });
 }
 
+function applyQuestRewardBundle(rw: QuestReward): string[] {
+  const highlights: string[] = [];
+
+  gameState.currencies.silver += rw.silver;
+  if (rw.silver > 0) highlights.push(`+${formatNum(rw.silver)} Silver`);
+
+  gameState.currencies.blackStoneWeapon += rw.bsW || 0;
+  gameState.currencies.blackStoneArmor += rw.bsA || 0;
+  gameState.currencies.memoryFragments += rw.mem || 0;
+  gameState.currencies.failstacks += rw.failstacks || 0;
+  if (rw.failstacks) highlights.push(`+${rw.failstacks} FS`);
+
+  if (rw.sp > 0) {
+    gameState.totalSp += rw.sp;
+    syncAvailableSp();
+    highlights.push(`+${rw.sp} SP`);
+  }
+
+  if (rw.exp && rw.exp > 0) {
+    grantPlayerExp(rw.exp);
+    highlights.push(`+${formatNum(rw.exp)} EXP`);
+  }
+  if (rw.skillExp && rw.skillExp > 0) {
+    grantSkillExp(rw.skillExp);
+  }
+
+  if (rw.gearId && GEAR_CATALOG[rw.gearId]) {
+    const item = createGearInstance(rw.gearId, rw.gearEnhance || 0);
+    gameState.inventory.push(item);
+    const enhLbl = rw.gearEnhance ? `${getEnhanceLabel(rw.gearEnhance)} ` : '';
+    highlights.push(`${enhLbl}${GEAR_CATALOG[rw.gearId].name}`);
+    EmberEvents.emit('log:added', {
+      message: `Quest Gear Obtained: ${enhLbl}${GEAR_CATALOG[rw.gearId].name} (added to Bag).`,
+      category: 'loot',
+    });
+  }
+
+  if (rw.permStats) {
+    const pb = gameState.permanentBonuses;
+    if (rw.permStats.ap) pb.ap += rw.permStats.ap;
+    if (rw.permStats.aap) pb.aap += rw.permStats.aap;
+    if (rw.permStats.dp) pb.dp += rw.permStats.dp;
+    if (rw.permStats.hp) pb.hp += rw.permStats.hp;
+    if (rw.permStats.acc) pb.acc += rw.permStats.acc;
+    if (rw.permStats.eva) pb.eva += rw.permStats.eva;
+    if (rw.permStats.crit) pb.crit += rw.permStats.crit;
+    if (rw.permStats.spd) pb.spd += rw.permStats.spd;
+
+    const newStats = calculatePlayerStats();
+    runtime.playerHp = Math.min(newStats.hp, runtime.playerHp + (rw.permStats.hp || 0));
+    const permDesc = formatPermStatsList(rw.permStats);
+    if (permDesc.length) {
+      highlights.push(`Permanent ${permDesc.join(', ')}`);
+    }
+  }
+
+  return highlights;
+}
+
 export function claimCurrentQuest(): void {
   const q = MAIN_QUESTLINE[gameState.questIndex];
   if (!q) return;
   if (q.progress() < q.target) {
     EmberEvents.emit('toast:shown', {
-      message: 'Quest objective is not complete yet.',
+      message: 'Main Quest objective is not complete yet.',
       type: 'error',
     });
     return;
   }
 
-  const rw = q.reward;
-  gameState.currencies.silver += rw.silver;
-  gameState.currencies.blackStoneWeapon += rw.bsW || 0;
-  gameState.currencies.blackStoneArmor += rw.bsA || 0;
-  gameState.currencies.memoryFragments += rw.mem || 0;
-  gameState.totalSp += rw.sp;
-  syncAvailableSp();
-
+  const highlights = applyQuestRewardBundle(q.reward);
   gameState.questIndex += 1;
+
+  if (q.unlockSpotId) {
+    gameState.unlockedSpots[q.unlockSpotId] = true;
+    const unlockedSpot = TERRITORIES_CONFIG.flatMap((t) => t.spots).find((s) => s.id === q.unlockSpotId);
+    if (unlockedSpot) {
+      EmberEvents.emit('toast:shown', {
+        message: `New Hunting Spot Unlocked: ${unlockedSpot.name}!`,
+        type: 'boss',
+      });
+      EmberEvents.emit('log:added', {
+        message: `Unlocked Hunting Spot: ${unlockedSpot.name}.`,
+        category: 'combat',
+      });
+    }
+  }
+
+  if (q.unlockTerritoryIdx !== undefined) {
+    const nextTerr = TERRITORIES_CONFIG[q.unlockTerritoryIdx];
+    if (nextTerr) {
+      gameState.unlockedTerritories = Math.max(
+        gameState.unlockedTerritories,
+        Math.min(TERRITORIES_CONFIG.length, q.unlockTerritoryIdx + 1),
+      );
+      if (nextTerr.spots[0]) {
+        gameState.unlockedSpots[nextTerr.spots[0].id] = true;
+      }
+      EmberEvents.emit('toast:shown', {
+        message: `New Territory Unlocked: ${nextTerr.name}!`,
+        type: 'boss',
+      });
+      EmberEvents.emit('log:added', {
+        message: `Unlocked Territory: ${nextTerr.name} (${nextTerr.spots[0]?.name || 'Base'}).`,
+        category: 'combat',
+      });
+    }
+  }
+
   EmberEvents.emit('toast:shown', {
-    message: `Quest Claimed: ${q.title}! +${formatNum(rw.silver)} Silver, +${rw.sp} SP`,
+    message: `Main Quest Claimed: ${q.title} (${highlights.slice(0, 3).join(' · ')})`,
     type: 'success',
   });
   EmberEvents.emit('log:added', {
-    message: `Completed Main Quest: ${q.title} (+${formatNum(rw.silver)} Silver, +${rw.sp} SP).`,
+    message: `Completed Main Quest: ${q.title} — ${highlights.join(', ')}.`,
+    category: 'combat',
+  });
+  saveGame(true);
+  EmberEvents.emit('ui:refresh', undefined);
+}
+
+export function claimSideQuest(sqId: string): void {
+  const sq = SIDE_QUEST_MAP[sqId];
+  if (!sq) return;
+  if (!isSideQuestUnlocked(sq)) {
+    EmberEvents.emit('toast:shown', {
+      message: 'This Side Quest is still locked.',
+      type: 'error',
+    });
+    return;
+  }
+  if (isSideQuestCompletedOnce(sq)) {
+    EmberEvents.emit('toast:shown', {
+      message: 'This Trial has already been completed.',
+      type: 'info',
+    });
+    return;
+  }
+  if (!isSideQuestReady(sq)) {
+    EmberEvents.emit('toast:shown', {
+      message: 'Side Quest objective is not complete yet.',
+      type: 'error',
+    });
+    return;
+  }
+
+  const highlights = applyQuestRewardBundle(sq.reward);
+  gameState.sideQuestCompletions[sq.id] = (gameState.sideQuestCompletions[sq.id] || 0) + 1;
+
+  if (sq.kind === 'repeatable') {
+    gameState.sideQuestProgress[sq.id] = 0;
+  } else {
+    gameState.sideQuestProgress[sq.id] = sq.target;
+    if (gameState.trackedSideQuestId === sq.id) {
+      gameState.trackedSideQuestId = null;
+    }
+  }
+
+  EmberEvents.emit('toast:shown', {
+    message: `Side Quest Claimed: ${sq.title} (${highlights.slice(0, 3).join(' · ')})`,
+    type: 'success',
+  });
+  EmberEvents.emit('log:added', {
+    message: `Completed Side Quest: ${sq.title} — ${highlights.join(', ')}.`,
     category: 'combat',
   });
   saveGame(true);

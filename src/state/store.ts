@@ -16,12 +16,26 @@ import type {
   GameState,
   GearInstance,
   GearStatsMap,
+  PermanentBonuses,
   PlayerStats,
   RuntimeState,
   SequenceKey,
   SpotConfig,
   TerritoryConfig,
 } from '../types/game';
+
+export function createDefaultPermanentBonuses(): PermanentBonuses {
+  return {
+    ap: 0,
+    aap: 0,
+    dp: 0,
+    hp: 0,
+    acc: 0,
+    eva: 0,
+    crit: 0,
+    spd: 0,
+  };
+}
 
 export function generateUid(): string {
   return 'itm_' + Math.random().toString(36).substring(2, 10) + Date.now().toString(36);
@@ -54,7 +68,13 @@ export function createDefaultState(): GameState {
     skillLevels,
     flowUnlocks,
     passives: {},
+    questSchemaVersion: 2,
     questIndex: 0,
+    unlockedSpots: { bal_1: true },
+    sideQuestProgress: {},
+    sideQuestCompletions: {},
+    trackedSideQuestId: null,
+    permanentBonuses: createDefaultPermanentBonuses(),
     currencies: {
       silver: 1200,
       blackStoneWeapon: 5,
@@ -86,7 +106,9 @@ export function createDefaultState(): GameState {
     regionKills: { balenos: 0, serendia: 0, calpheon: 0, mediah: 0, valencia: 0 },
     bossKills: { balenos: 0, serendia: 0, calpheon: 0, mediah: 0, valencia: 0 },
     spotKills: {},
+    spotTotalKills: {},
     spotBossCleared: {},
+    spotBossKills: {},
     bossDropStreak: {},
     stats: {
       totalKills: 0,
@@ -134,6 +156,9 @@ export function createInitialRuntime(): RuntimeState {
     floatingTexts: [],
     screenShake: 0,
     activeTab: 'character',
+    questJournalTab: 'main',
+    questJournalZone: 'all',
+    questRailCollapsed: false,
     skillFilter: 'all',
     logFilter: 'all',
     logExpanded: false,
@@ -203,7 +228,36 @@ export function computeGearItemStats(itemObj: GearInstance | null | undefined): 
   return result;
 }
 
+let cachedStatsSig = '';
+let cachedStats: PlayerStats | null = null;
+
+function buildStatsSignature(): string {
+  const spdBonus = runtime.playerBuffs.spdTimer > 0 ? runtime.playerBuffs.spdBonus : 0;
+  let sig = `${gameState.classId}|${gameState.level}|${gameState.specMode}|${spdBonus}|`;
+  const eq = gameState.equipped;
+  for (const k of Object.keys(eq) as Array<keyof typeof eq>) {
+    const it = eq[k];
+    if (it) sig += `${k}:${it.templateId}:${it.enhanceLevel},`;
+  }
+  sig += '|';
+  const pm = gameState.passives || {};
+  for (const k of Object.keys(pm)) {
+    const v = pm[k];
+    if (v) sig += `${k}:${v},`;
+  }
+  const pb = gameState.permanentBonuses;
+  if (pb) {
+    sig += `|pb:${pb.ap},${pb.aap},${pb.dp},${pb.hp},${pb.acc},${pb.eva},${pb.crit},${pb.spd}`;
+  }
+  return sig;
+}
+
 export function calculatePlayerStats(): PlayerStats {
+  const sig = buildStatsSignature();
+  if (cachedStats && sig === cachedStatsSig) {
+    return cachedStats;
+  }
+
   const cls = CLASSES_CONFIG[gameState.classId];
   const lvOffset = Math.max(0, gameState.level - 1);
   const totals: PlayerStats = {
@@ -230,6 +284,18 @@ export function calculatePlayerStats(): PlayerStats {
         (totals as unknown as Record<string, number>)[k] += v;
       }
     }
+  }
+
+  const pb = gameState.permanentBonuses;
+  if (pb) {
+    totals.ap += pb.ap || 0;
+    totals.aap += pb.aap || 0;
+    totals.dp += pb.dp || 0;
+    totals.hp += pb.hp || 0;
+    totals.acc += pb.acc || 0;
+    totals.eva += pb.eva || 0;
+    totals.crit += pb.crit || 0;
+    totals.spd += pb.spd || 0;
   }
 
   const pMap = gameState.passives || {};
@@ -266,6 +332,9 @@ export function calculatePlayerStats(): PlayerStats {
   totals.crit = Math.min(0.85, totals.crit);
   totals.spd = Math.min(1.5, totals.spd);
   totals.gs = Math.round((totals.ap + totals.aap) / 2 + totals.dp);
+
+  cachedStatsSig = sig;
+  cachedStats = totals;
   return totals;
 }
 
@@ -288,6 +357,26 @@ export function clearedSpotCount(tid: string): number {
 
 export function territoryBossUnlocked(tid: string): boolean {
   return clearedSpotCount(tid) >= terrById(tid).spots.length;
+}
+
+export function isSpotUnlocked(spotId: string, tIdx?: number, sIdx?: number): boolean {
+  let terrIndex = tIdx;
+  let spotIndex = sIdx;
+  if (terrIndex === undefined || spotIndex === undefined) {
+    TERRITORIES_CONFIG.some((t, ti) => {
+      const si = t.spots.findIndex((s) => s.id === spotId);
+      if (si !== -1) {
+        terrIndex = ti;
+        spotIndex = si;
+        return true;
+      }
+      return false;
+    });
+  }
+  if (terrIndex === undefined || terrIndex < 0) return false;
+  if (terrIndex >= gameState.unlockedTerritories) return false;
+  if (spotIndex === 0) return true;
+  return !!gameState.unlockedSpots[spotId];
 }
 
 export function getSelectedEnhanceItem(): GearInstance | null {
